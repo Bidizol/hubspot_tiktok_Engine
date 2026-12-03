@@ -2,6 +2,8 @@
 
 The backend codebase for the HubSpot TikTok Comment Monitor.
 
+> **AI / developer starting point:** Read [PROJECT_HANDOVER.md](PROJECT_HANDOVER.md) before continuing development. It records the architecture, verified work, outstanding integration tasks, operational constraints, and the exact continuation instructions.
+
 ## Components
 
 ### 1. HubSpot UI extension
@@ -38,6 +40,7 @@ The current ingestion entry point is `ingest.py`.
 - Stage A is scheduled on the Raspberry Pi.
 - Stage B is present as a scraper application.
 - Stage B to Stage CD automatic handoff is not yet implemented.
+- The Stage A to Stage B task handoff must be confirmed as part of integration.
 - Stage CD ingestion is not currently triggered automatically by Stage B.
 - The HubSpot UI extension is not yet included in this repository.
 
