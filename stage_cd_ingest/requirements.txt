@@ -1,0 +1,13 @@
+# Supabase client — inserts into comment_leads and reads campaigns
+supabase==2.9.0
+
+# HTTP client — calls HubSpot API and refreshes OAuth tokens
+httpx==0.27.2
+
+# Load .env.local
+python-dotenv==1.0.1
+
+# Colored terminal output (optional but helpful for the summary)
+colorama==0.4.6
+
+cryptography==43.0.3

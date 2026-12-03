@@ -1,0 +1,45 @@
+# Credentials and environment files
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+
+# Python environments and generated files
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Databases and runtime state
+*.db
+*.sqlite
+*.sqlite3
+*.lock
+
+# Logs, backups and generated content
+logs/
+backups/
+stage_cd_ingest/Content/
+*.backup_*
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Runtime files anywhere in the project
+*.log
+*.db-*
+*.sqlite-*
+*.shm
+*.wal
+*.events.jsonl
+
+# Stage B collected TikTok data and run artifacts
+stage_b_scraper/**/tests/foundation/comments.json
+stage_b_scraper/**/tests/foundation/info.txt
+stage_b_scraper/**/tests/foundation/summary.json
+stage_b_scraper/**/tests/foundation/*.events.jsonl
+
+# Python package build metadata
+*.egg-info/
