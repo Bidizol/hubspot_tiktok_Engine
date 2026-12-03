@@ -3,10 +3,10 @@ name: tiktok-comment-scraper
 services:
   scraper:
     build:
-      context: ./tiktok-comment-scraper
+      context: .
       dockerfile: deploy/Dockerfile
     env_file:
-      - ./tiktok-comment-scraper/.env
+      - ./.env
     environment:
       CACHE_DIR: /var/lib/tiktok-scraper/cache
       OUTPUT_DIR: /var/lib/tiktok-scraper/results

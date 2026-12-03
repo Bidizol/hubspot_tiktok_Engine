@@ -12,7 +12,7 @@ jobs:
 
     defaults:
       run:
-        working-directory: stage_b_scraper/tiktok-comment-scraper/tiktok-comment-scraper
+        working-directory: stage_b_scraper
 
     steps:
       - name: Check out repository
