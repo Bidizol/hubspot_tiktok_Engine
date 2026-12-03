@@ -152,13 +152,14 @@ Keep all three active data directories on persistent storage. Do not place the c
 
 ### Docker deployment
 
-Docker Compose is provided at the repository root. Create the local configuration file first:
+The Docker Compose file is `stage_b_scraper/compose.yaml`. Run the following commands from the Stage B directory:
 
 ```bash
-if [ ! -f tiktok-comment-scraper/.env ]; then cp tiktok-comment-scraper/.env.example tiktok-comment-scraper/.env; fi
+cd stage_b_scraper
+if [ ! -f .env ]; then cp .env.example .env; fi
 ```
 
-Edit the file and set the target video ID and author. Then, from the repository root:
+Edit `.env` and set the target video ID and author. Then, still from `stage_b_scraper/`:
 
 ```bash
 docker compose build
@@ -204,7 +205,7 @@ For native deployments, stop the process and back up the configured `CACHE_DIR`,
 
 ### Scheduling and retention
 
-Use the host scheduler (for example, cron, launchd or Windows Task Scheduler) to invoke `docker compose run --rm scraper` or the native Python command. The scraper itself does not include a scheduler or discover new TikTok videos. Its current command-line configuration processes the single video specified by `TEST_VIDEO_ID` and `TEST_VIDEO_AUTHOR`; an hourly schedule will therefore revisit that configured video unless an external process updates the configuration before each run.
+Use the host scheduler (for example, cron, launchd or Windows Task Scheduler) to invoke `docker compose run --rm scraper` or the native Python command. For Docker Compose commands, set the scheduler's working directory to `stage_b_scraper/` (or pass the Compose file path explicitly). The scraper itself does not include a scheduler or discover new TikTok videos. Its current command-line configuration processes the single video specified by `TEST_VIDEO_ID` and `TEST_VIDEO_AUTHOR`; an hourly schedule will therefore revisit that configured video unless an external process updates the configuration before each run.
 
 The application prevents overlapping runs that share the same cache directory. If a prior run is still active, a new invocation cannot acquire the run lock.
 
