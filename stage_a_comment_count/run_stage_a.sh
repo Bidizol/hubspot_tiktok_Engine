@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# STAGE A: Campaign synchronization and public comment-count monitoring.
+# STAGE A: Campaign synchronization and local public comment-count monitoring.
 # Directory: /home/pi/hubspot_tiktok/stage_a_comment_count
 
 set -Eeuo pipefail
@@ -27,24 +27,19 @@ fi
 {
     echo "=== STAGE A START: $(date -Iseconds) ==="
 
-    echo "[1/6] Synchronizing campaigns from Supabase to SQLite"
+    echo "[1/5] Synchronizing campaigns from Supabase to SQLite"
     "$PYTHON" sync_campaigns.py
 
-    echo "[2/6] Synchronizing campaign content files"
+    echo "[2/5] Synchronizing campaign content files"
     "$PYTHON" sync_campaign_content_files.py --apply
 
-    echo "[3/6] Sending campaign change notifications"
+    echo "[3/5] Sending campaign change notifications"
     "$PYTHON" send_change_alert.py --email
 
-    echo "[4/6] Scraping campaigns and recording public comment counts"
+    echo "[4/5] Scraping campaigns and recording public comment counts"
     "$PYTHON" scrape_from_sync.py
 
-    echo "[5/6] Batch publishing public comment-count changes to Supabase"
-    if ! "$PYTHON" sync_public_counts.py; then
-        echo "WARNING: public-count batch failed; pending records will retry next run"
-    fi
-
-    echo "[6/6] Sending portal reports"
+    echo "[5/5] Sending portal reports"
     "$PYTHON" send_report_portal.py --email
 
     echo "=== STAGE A COMPLETED: $(date -Iseconds) ==="
