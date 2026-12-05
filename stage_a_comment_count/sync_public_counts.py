@@ -90,9 +90,11 @@ def main():
         if not_updated:
             print("  no matching Supabase row (or row not updateable): " +
                   ", ".join(not_updated))
+            sys.exit(1)
     except Exception as exc:
         # Do not clear pending flags. The next Stage A run retries the batch.
         print(f"ERROR: public-count batch failed; records remain pending: {exc}")
+        sys.exit(1)
     finally:
         conn.close()
 
