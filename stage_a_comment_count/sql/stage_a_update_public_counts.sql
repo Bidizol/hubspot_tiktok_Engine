@@ -1,6 +1,6 @@
--- Stage A batch writer for public TikTok comment counts.
+-- Stage A batch writer for public TikTok comment totals.
+-- Updates only campaigns.total_comments_count; no history or Stage B flags.
 -- SECURITY INVOKER: service_role performs writes and bypasses RLS.
--- No client-facing role is allowed to execute this function.
 CREATE OR REPLACE FUNCTION public.stage_a_update_public_counts(p_updates jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -8,81 +8,40 @@ SECURITY INVOKER
 SET search_path = pg_catalog, public
 AS $function$
 DECLARE
-    item jsonb;
-    campaign_uuid uuid;
-    updated_id uuid;
-    updated_ids uuid[] := ARRAY[]::uuid[];
-    previous_value integer;
-    count_value integer;
-    checked_value timestamptz;
+    changed_ids jsonb;
 BEGIN
     IF jsonb_typeof(p_updates) IS DISTINCT FROM 'array' THEN
         RAISE EXCEPTION 'p_updates must be a JSON array';
     END IF;
 
-    FOR item IN SELECT value FROM jsonb_array_elements(p_updates)
-    LOOP
-        IF item->>'campaign_id' IS NULL
-           OR item->>'total_comments_count' IS NULL
-           OR item->>'checked_at' IS NULL THEN
-            RAISE EXCEPTION 'Each update requires campaign_id, total_comments_count and checked_at';
-        END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_to_recordset(p_updates)
+             AS item(campaign_id uuid, total_comments_count integer)
+        WHERE campaign_id IS NULL
+           OR total_comments_count IS NULL
+           OR total_comments_count < 0
+    ) THEN
+        RAISE EXCEPTION 'Each update requires a campaign_id and a non-negative total_comments_count';
+    END IF;
 
-        campaign_uuid := (item->>'campaign_id')::uuid;
-        previous_value := COALESCE((item->>'last_comment_count')::integer, 0);
-        count_value := (item->>'total_comments_count')::integer;
-        checked_value := (item->>'checked_at')::timestamptz;
-
-        IF previous_value < 0 OR count_value < 0 THEN
-            RAISE EXCEPTION 'Comment counts cannot be negative';
-        END IF;
-
-        -- Idempotent retry: if this exact observation is already present and
-        -- still current, acknowledge it without re-raising a signal Stage B
-        -- may already have acknowledged.
-        IF EXISTS (
-            SELECT 1
-              FROM public.campaigns c
-              JOIN public.campaign_comment_history h
-                ON h.campaign_id = c.id
-             WHERE c.id = campaign_uuid
-               AND c.deleted_at IS NULL
-               AND c.total_comments_count = count_value
-               AND h.comment_count = count_value
-               AND h.checked_at = checked_value
-        ) THEN
-            updated_ids := array_append(updated_ids, campaign_uuid);
-            CONTINUE;
-        END IF;
-
-        -- SQLite is the authoritative Stage A observation. Publish it even
-        -- if another legacy writer changed the cloud total in the meantime.
-        UPDATE public.campaigns
-           SET last_comment_count = previous_value,
-               total_comments_count = count_value,
-               change_detected = true
-         WHERE id = campaign_uuid
-           AND deleted_at IS NULL
-        RETURNING id INTO updated_id;
-
-        IF FOUND THEN
-            INSERT INTO public.campaign_comment_history
-                (campaign_id, comment_count, checked_at)
-            SELECT updated_id, count_value, checked_value
-             WHERE NOT EXISTS (
-                SELECT 1
-                  FROM public.campaign_comment_history h
-                 WHERE h.campaign_id = updated_id
-                   AND h.checked_at = checked_value
-             );
-
-            updated_ids := array_append(updated_ids, updated_id);
-        END IF;
-    END LOOP;
+    WITH updated AS (
+        UPDATE public.campaigns AS c
+           SET total_comments_count = item.total_comments_count
+          FROM jsonb_to_recordset(p_updates)
+               AS item(campaign_id uuid, total_comments_count integer)
+         WHERE c.id = item.campaign_id
+           AND c.deleted_at IS NULL
+           AND c.total_comments_count IS DISTINCT FROM item.total_comments_count
+        RETURNING c.id
+    )
+    SELECT COALESCE(jsonb_agg(id), '[]'::jsonb)
+      INTO changed_ids
+      FROM updated;
 
     RETURN jsonb_build_object(
-        'updated_ids', to_jsonb(updated_ids),
-        'updated_count', cardinality(updated_ids)
+        'updated_ids', changed_ids,
+        'updated_count', jsonb_array_length(changed_ids)
     );
 END;
 $function$;
