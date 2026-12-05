@@ -22,12 +22,12 @@ def load_targets(conn):
         SELECT campaign_id, portal_id, name, url
           FROM campaigns_sync
          WHERE removed_at IS NULL
-         ORDER BY portal_id, url, campaign_id
+         ORDER BY portal_id, url
     """))
 
 
 def fetch_comment_count(session, url):
-    """Return (count, error_code); a failed request never returns a fake count."""
+    """Returns (count, error_code). A failure never returns a fake count."""
     try:
         resp = session.get(url, headers=HEADERS, timeout=TIMEOUT)
         if resp.status_code == 404:
@@ -44,7 +44,6 @@ def fetch_comment_count(session, url):
             ):
                 return None, "VIDEO_UNAVAILABLE"
             return None, "NO_HYDRATION_DATA"
-
         data = json.loads(match.group(1))
         item = (
             data.get("__DEFAULT_SCOPE__", {})
@@ -62,21 +61,20 @@ def fetch_comment_count(session, url):
 
 
 def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status, now):
-    """Log video availability only after three consecutive failures/recovery."""
+    """Original Stage A availability alert behavior: three fails to lose, three to recover."""
     streak_limit = 3
     if prev_status == new_status:
         return
 
-    streak = 0
-    for (status,) in conn.execute(
-        "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
-        (campaign_id, streak_limit),
-    ):
-        if status != ("fail" if new_status == "fail" else "fail"):
-            break
-        streak += 1
-
     if new_status == "fail":
+        streak = 0
+        for (status,) in conn.execute(
+            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
+            (campaign_id, streak_limit),
+        ):
+            if status != "fail":
+                break
+            streak += 1
         streak += 1
         if streak < streak_limit:
             return
@@ -89,6 +87,14 @@ def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status,
             return
         field = "video_lost"
     elif new_status == "ok":
+        streak = 0
+        for (status,) in conn.execute(
+            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
+            (campaign_id, streak_limit),
+        ):
+            if status != "fail":
+                break
+            streak += 1
         if streak < streak_limit:
             return
         field = "video_recovered"
@@ -124,7 +130,6 @@ def main():
 
     session = requests.Session(impersonate=BROWSER)
     ok = fail = changed = 0
-
     for index, target in enumerate(targets, 1):
         count, error = fetch_comment_count(session, target["url"])
         checked_at = datetime.now(SAST).isoformat()
@@ -133,7 +138,6 @@ def main():
             ok += 1
         else:
             fail += 1
-
         print(
             f"[{index}/{len(targets)}] portal={target['portal_id']} "
             f"name={target['name']!r} -> {count if count is not None else error} ({status})"
@@ -170,8 +174,7 @@ def main():
                         f"Campaign disappeared from SQLite mirror: {target['campaign_id']}"
                     )
 
-                old_count = current["total_comments_count"]
-                old_count = int(old_count or 0)
+                old_count = int(current["total_comments_count"] or 0)
                 if count != old_count:
                     delta = count - old_count
                     conn.execute("""
