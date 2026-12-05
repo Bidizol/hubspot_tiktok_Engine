@@ -103,6 +103,20 @@ def main():
             continue
 
         cur = existing[cid]
+
+        # On the first Stage A observation for an existing campaign, seed the
+        # local count from Supabase. Once Stage A has a successful observation,
+        # SQLite owns the current count and must not be overwritten by this sync.
+        has_successful_observation = conn.execute(
+            "SELECT 1 FROM metrics_v2 WHERE campaign_id=? AND status='ok' LIMIT 1",
+            (cid,)
+        ).fetchone()
+        if not has_successful_observation:
+            conn.execute(
+                "UPDATE campaigns_sync SET total_comments_count=? WHERE campaign_id=?",
+                (inc["total_comments_count"], cid)
+            )
+
         diffs = []
         for f in ("name","keywords","url","expire_date","portal_id"):
             o = cur.get(f)
