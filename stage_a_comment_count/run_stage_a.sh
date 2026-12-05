@@ -27,16 +27,16 @@ fi
 {
     echo "=== STAGE A START: $(date -Iseconds) ==="
 
-    echo "[1/5] Synchronizing campaigns from Supabase to SQLite"
+    echo "[1/6] Synchronizing campaigns from Supabase to SQLite"
     "$PYTHON" sync_campaigns.py
 
-    echo "[2/5] Synchronizing campaign content files"
+    echo "[2/6] Synchronizing campaign content files"
     "$PYTHON" sync_campaign_content_files.py --apply
 
-    echo "[3/5] Sending campaign change notifications"
+    echo "[3/6] Sending campaign change notifications"
     "$PYTHON" send_change_alert.py --email
 
-    echo "[4/5] Scraping campaigns and recording public comment counts"
+    echo "[4/6] Scraping campaigns and recording public comment counts"
     "$PYTHON" scrape_from_sync.py
 
     echo "[5/6] Sending portal reports"
