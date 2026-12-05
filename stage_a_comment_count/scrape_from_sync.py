@@ -183,8 +183,7 @@ def main():
                                total_comments_count=?,
                                change_detected=1,
                                count_sync_pending=1,
-                               last_count_checked_at=?,
-                               count_state_initialized=1
+                               last_count_checked_at=?
                          WHERE campaign_id=?
                     """, (old_count, count, checked_at, target["campaign_id"]))
                     changed += 1
@@ -194,7 +193,7 @@ def main():
                 else:
                     conn.execute("""
                         UPDATE campaigns_sync
-                           SET last_count_checked_at=?, count_state_initialized=1
+                           SET last_count_checked_at=?
                          WHERE campaign_id=?
                     """, (checked_at, target["campaign_id"]))
 
