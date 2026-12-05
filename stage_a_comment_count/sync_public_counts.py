@@ -52,7 +52,7 @@ def main():
     if not payload:
         print("public-count batch: no valid pending records; all remain pending")
         conn.close()
-        return
+        sys.exit(1)
 
     print(f"public-count batch: publishing {len(payload)} campaign update(s)")
     try:
