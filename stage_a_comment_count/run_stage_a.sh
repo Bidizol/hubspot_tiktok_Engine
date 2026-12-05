@@ -39,8 +39,11 @@ fi
     echo "[4/5] Scraping campaigns and recording public comment counts"
     "$PYTHON" scrape_from_sync.py
 
-    echo "[5/5] Sending portal reports"
+    echo "[5/6] Sending portal reports"
     "$PYTHON" send_report_portal.py --email
+
+    echo "[6/6] Batch syncing public comment counts from SQLite to Supabase"
+    "$PYTHON" sync_public_counts.py
 
     echo "=== STAGE A COMPLETED: $(date -Iseconds) ==="
 
