@@ -13,7 +13,7 @@ BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
 DB_FILE  = os.path.join(BASE_DIR, "tiktok_metrics.db")
 LOCK_FILE = os.path.join(BASE_DIR, "sync.lock")
 
-SEL = "id,portal_id,name,url,keywords,expire_date,last_comment_count,status,deleted_at"
+SEL = "id,portal_id,name,url,keywords,expire_date,total_comments_count,status,deleted_at"
 
 TIKTOK_CANON = re.compile(r'^(https?://(?:www\.)?tiktok\.com/@[^/]+/video/\d+)')
 def canon(u: str) -> str:
@@ -75,6 +75,7 @@ def main():
             "url":         canon(r["url"]),
             "keywords":    r.get("keywords") or "",
             "expire_date": r.get("expire_date"),
+            "total_comments_count": int(r.get("total_comments_count") or 0),
         }
 
     conn = sqlite3.connect(DB_FILE)
@@ -90,10 +91,12 @@ def main():
         if cid not in existing:
             conn.execute("""
                 INSERT INTO campaigns_sync
-                  (campaign_id,portal_id,name,url,keywords,expire_date,synced_at,removed_at)
-                VALUES (?,?,?,?,?,?,?,NULL)
+                  (campaign_id,portal_id,name,url,keywords,expire_date,
+                   total_comments_count,synced_at,removed_at)
+                VALUES (?,?,?,?,?,?,?,?,NULL)
             """, (inc["campaign_id"], inc["portal_id"], inc["name"],
-                  inc["url"], inc["keywords"], inc["expire_date"], now))
+                  inc["url"], inc["keywords"], inc["expire_date"],
+                  inc["total_comments_count"], now))
             log_change(conn, cid, inc["portal_id"], "created", None,
                        inc["name"], now)
             added += 1
