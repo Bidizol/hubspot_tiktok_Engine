@@ -1,5 +1,5 @@
 -- Stage A batch writer for public TikTok comment counts.
--- SECURITY INVOKER: the service_role caller performs the writes and bypasses RLS.
+-- SECURITY INVOKER: service_role performs writes and bypasses RLS.
 -- No client-facing role is allowed to execute this function.
 CREATE OR REPLACE FUNCTION public.stage_a_update_public_counts(p_updates jsonb)
 RETURNS jsonb
@@ -37,16 +37,32 @@ BEGIN
             RAISE EXCEPTION 'Comment counts cannot be negative';
         END IF;
 
-        -- Apply only if the cloud baseline still matches the baseline Stage A
-        -- actually observed. This prevents an old retry from overwriting a
-        -- newer independent update.
+        -- Idempotent retry: if this exact observation is already present and
+        -- still current, acknowledge it without re-raising a signal Stage B
+        -- may already have acknowledged.
+        IF EXISTS (
+            SELECT 1
+              FROM public.campaigns c
+              JOIN public.campaign_comment_history h
+                ON h.campaign_id = c.id
+             WHERE c.id = campaign_uuid
+               AND c.deleted_at IS NULL
+               AND c.total_comments_count = count_value
+               AND h.comment_count = count_value
+               AND h.checked_at = checked_value
+        ) THEN
+            updated_ids := array_append(updated_ids, campaign_uuid);
+            CONTINUE;
+        END IF;
+
+        -- SQLite is the authoritative Stage A observation. Publish it even
+        -- if another legacy writer changed the cloud total in the meantime.
         UPDATE public.campaigns
            SET last_comment_count = previous_value,
                total_comments_count = count_value,
                change_detected = true
          WHERE id = campaign_uuid
            AND deleted_at IS NULL
-           AND COALESCE(total_comments_count, 0) = previous_value
         RETURNING id INTO updated_id;
 
         IF FOUND THEN
@@ -61,22 +77,6 @@ BEGIN
              );
 
             updated_ids := array_append(updated_ids, updated_id);
-        ELSE
-            -- Idempotent retry: the same observation already committed. Do
-            -- not reassert change_detected because Stage B may have acked it.
-            IF EXISTS (
-                SELECT 1
-                  FROM public.campaigns c
-                  JOIN public.campaign_comment_history h
-                    ON h.campaign_id = c.id
-                 WHERE c.id = campaign_uuid
-                   AND c.deleted_at IS NULL
-                   AND c.total_comments_count = count_value
-                   AND h.comment_count = count_value
-                   AND h.checked_at = checked_value
-            ) THEN
-                updated_ids := array_append(updated_ids, campaign_uuid);
-            END IF;
         END IF;
     END LOOP;
 
