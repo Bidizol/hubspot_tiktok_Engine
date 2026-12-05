@@ -33,7 +33,6 @@ def ensure_schema(conn):
         "change_detected": "INTEGER NOT NULL DEFAULT 0",
         "last_count_checked_at": "TEXT",
         "count_sync_pending": "INTEGER NOT NULL DEFAULT 0",
-        "count_state_initialized": "INTEGER NOT NULL DEFAULT 0",
         "count_synced_at": "TEXT",
     }
     for name, definition in additions.items():
@@ -80,7 +79,6 @@ def ensure_schema(conn):
                 change_detected INTEGER NOT NULL DEFAULT 0,
                 last_count_checked_at TEXT,
                 count_sync_pending INTEGER NOT NULL DEFAULT 0,
-                count_state_initialized INTEGER NOT NULL DEFAULT 0,
                 count_synced_at TEXT
             )
         """)
@@ -88,7 +86,7 @@ def ensure_schema(conn):
             "campaign_id", "portal_id", "name", "url", "expire_date",
             "synced_at", "removed_at", "keywords", "last_comment_count",
             "total_comments_count", "change_detected", "last_count_checked_at",
-            "count_sync_pending", "count_state_initialized", "count_synced_at",
+            "count_sync_pending", "count_synced_at",
         ]
         old_columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
@@ -180,8 +178,8 @@ def main():
                 INSERT INTO campaigns_sync
                   (campaign_id,portal_id,name,url,keywords,expire_date,synced_at,
                    removed_at,last_comment_count,total_comments_count,change_detected,
-                   count_sync_pending,count_state_initialized)
-                VALUES (?,?,?,?,?,?,?,NULL,?,?,?,0,1)
+                   count_sync_pending)
+                VALUES (?,?,?,?,?,?,?,NULL,?,?,?,0)
             """, (
                 inc["campaign_id"], inc["portal_id"], inc["name"], inc["url"],
                 inc["keywords"], inc["expire_date"], now,
@@ -212,7 +210,7 @@ def main():
             conn.execute("""
                 UPDATE campaigns_sync
                    SET last_comment_count=?, total_comments_count=?,
-                       change_detected=?, count_state_initialized=1
+                       change_detected=?
                  WHERE campaign_id=?
             """, (
                 inc["remote_last_count"], inc["remote_total_count"],
