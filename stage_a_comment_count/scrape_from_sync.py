@@ -1,82 +1,84 @@
 #!/usr/bin/env python3
-"""ISOLATED scraper. Reads targets from campaigns_sync, writes to metrics_v2
-in ./tiktok_metrics.db. Never touches the live DB. Never writes Supabase.
-
-Mirrors cage_cage.py logic (curl_cffi + safari184 + __UNIVERSAL_DATA_FOR_REHYDRATION__).
-"""
+"""Stage A public-count monitor. Reads campaigns_sync and records observations in metrics_v2."""
 import os, re, sys, json, time, random, sqlite3, argparse
-from datetime import datetime, timezone
+from datetime import datetime
 from zoneinfo import ZoneInfo
 from curl_cffi import requests
 
-BASE_DIR   = "/home/pi/hubspot_tiktok/stage_a_comment_count"
-DB_FILE    = os.path.join(BASE_DIR, "tiktok_metrics.db")
-SAST       = ZoneInfo("Africa/Johannesburg")
-BROWSER    = "safari184"
-HEADERS    = {"Accept-Language": "en-US,en;q=0.9"}
-TIMEOUT    = 15
-PAGE_DATA  = re.compile(
+BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
+DB_FILE = os.path.join(BASE_DIR, "tiktok_metrics.db")
+SAST = ZoneInfo("Africa/Johannesburg")
+BROWSER = "safari184"
+HEADERS = {"Accept-Language": "en-US,en;q=0.9"}
+TIMEOUT = 15
+PAGE_DATA = re.compile(
     r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">(.*?)</script>',
-    re.S)
+    re.S,
+)
+
 
 def load_targets(conn):
     return list(conn.execute("""
         SELECT campaign_id, portal_id, name, url
           FROM campaigns_sync
          WHERE removed_at IS NULL
-         ORDER BY portal_id, url
+         ORDER BY portal_id, url, campaign_id
     """))
 
+
 def fetch_comment_count(session, url):
-    """Returns (count, error_code). error_code is None on success.
-    Distinguishes permanent (video gone) from transient (network, rate-limit)."""
+    """Return (count, error_code); a failed request never returns a fake count."""
     try:
         resp = session.get(url, headers=HEADERS, timeout=TIMEOUT)
         if resp.status_code == 404:
             return None, "VIDEO_UNAVAILABLE"
         if resp.status_code != 200:
             return None, f"HTTP_{resp.status_code}"
-        m = PAGE_DATA.search(resp.text)
-        if not m:
-            # HTTP 200 but no hydration block — either rate-limited or video gone.
-            # Heuristic: TikTok's "not available" page contains this phrase.
-            if "video currently unavailable" in resp.text.lower() \
-               or "couldn't find this video" in resp.text.lower() \
-               or "this video is unavailable" in resp.text.lower():
+        match = PAGE_DATA.search(resp.text)
+        if not match:
+            body = resp.text.lower()
+            if (
+                "video currently unavailable" in body
+                or "couldn't find this video" in body
+                or "this video is unavailable" in body
+            ):
                 return None, "VIDEO_UNAVAILABLE"
             return None, "NO_HYDRATION_DATA"
-        data = json.loads(m.group(1))
-        item = (data.get("__DEFAULT_SCOPE__", {})
-                    .get("webapp.video-detail", {})
-                    .get("itemInfo", {})
-                    .get("itemStruct", {}))
+
+        data = json.loads(match.group(1))
+        item = (
+            data.get("__DEFAULT_SCOPE__", {})
+            .get("webapp.video-detail", {})
+            .get("itemInfo", {})
+            .get("itemStruct", {})
+        )
         if not item:
             return None, "VIDEO_UNAVAILABLE"
         stats = item.get("statsV2") or item.get("stats") or {}
-        cc = stats.get("commentCount")
-        return (int(cc), None) if cc is not None else (None, "COUNT_KEY_MISSING")
-    except Exception as e:
-        return None, type(e).__name__
+        count = stats.get("commentCount")
+        return (int(count), None) if count is not None else (None, "COUNT_KEY_MISSING")
+    except Exception as exc:
+        return None, type(exc).__name__
+
 
 def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status, now):
-    """Emit video_lost only after 3 consecutive fails (~30min of real down).
-    Emit video_recovered only on transition out of a confirmed-lost state.
-    Ignore single-run noise (TikTok rate-limits sporadically)."""
-    STREAK = 3
-
+    """Log video availability only after three consecutive failures/recovery."""
+    streak_limit = 3
     if prev_status == new_status:
         return
 
+    streak = 0
+    for (status,) in conn.execute(
+        "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
+        (campaign_id, streak_limit),
+    ):
+        if status != ("fail" if new_status == "fail" else "fail"):
+            break
+        streak += 1
+
     if new_status == "fail":
-        streak = 0
-        for (s,) in conn.execute(
-            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
-            (campaign_id, STREAK)):
-            if s != "fail":
-                break
-            streak += 1
-        streak += 1   # include the fail we're about to write
-        if streak < STREAK:
+        streak += 1
+        if streak < streak_limit:
             return
         already = conn.execute("""
             SELECT 1 FROM campaign_changes
@@ -87,14 +89,7 @@ def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status,
             return
         field = "video_lost"
     elif new_status == "ok":
-        streak = 0
-        for (s,) in conn.execute(
-            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
-            (campaign_id, STREAK)):
-            if s != "fail":
-                break
-            streak += 1
-        if streak < STREAK:
+        if streak < streak_limit:
             return
         field = "video_recovered"
     else:
@@ -106,15 +101,16 @@ def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status,
         VALUES (?,?,?,?,?,?)
     """, (campaign_id, portal_id, field, prev_status, new_status, now))
 
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--limit", type=int, default=0,
-                    help="only scrape first N targets (0 = all)")
-    ap.add_argument("--sleep-min", type=float, default=6.0)
-    ap.add_argument("--sleep-max", type=float, default=15.0)
-    ap.add_argument("--dry-run", action="store_true",
-                    help="don't write to metrics_v2, only print")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=0,
+                        help="only scrape first N targets (0 = all)")
+    parser.add_argument("--sleep-min", type=float, default=6.0)
+    parser.add_argument("--sleep-max", type=float, default=15.0)
+    parser.add_argument("--dry-run", action="store_true",
+                        help="do not write to SQLite")
+    args = parser.parse_args()
 
     if not os.path.exists(DB_FILE):
         sys.exit(f"FATAL: {DB_FILE} missing")
@@ -124,51 +120,92 @@ def main():
     targets = load_targets(conn)
     if args.limit:
         targets = targets[:args.limit]
-    print(f"targets: {len(targets)}  dry_run={args.dry_run}")
+    print(f"targets: {len(targets)} dry_run={args.dry_run}")
 
     session = requests.Session(impersonate=BROWSER)
-    ok = fail = 0
-    for i, t in enumerate(targets, 1):
-        cc, err = fetch_comment_count(session, t["url"])
-        ts = datetime.now(SAST).isoformat()
-        status = "ok" if cc is not None else "fail"
-        if status == "ok": ok += 1
-        else:              fail += 1
-        print(f"[{i}/{len(targets)}] portal={t['portal_id']} name={t['name']!r} "
-              f"-> {cc if cc is not None else err} ({status})")
+    ok = fail = changed = 0
 
-        # look up previous status for this campaign before we insert
-        prev = conn.execute(
+    for index, target in enumerate(targets, 1):
+        count, error = fetch_comment_count(session, target["url"])
+        checked_at = datetime.now(SAST).isoformat()
+        status = "ok" if count is not None else "fail"
+        if status == "ok":
+            ok += 1
+        else:
+            fail += 1
+
+        print(
+            f"[{index}/{len(targets)}] portal={target['portal_id']} "
+            f"name={target['name']!r} -> {count if count is not None else error} ({status})"
+        )
+
+        previous = conn.execute(
             "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT 1",
-            (t["campaign_id"],)).fetchone()
-        prev_status = prev["status"] if prev else None
+            (target["campaign_id"],),
+        ).fetchone()
+        previous_status = previous["status"] if previous else None
 
         if not args.dry_run:
-            log_status_transition(conn, t["campaign_id"], t["portal_id"],
-                                  prev_status, status, ts)
+            log_status_transition(
+                conn, target["campaign_id"], target["portal_id"],
+                previous_status, status, checked_at
+            )
             conn.execute("""
                 INSERT INTO metrics_v2
-                  (ts, url, status, comment_count, error, portal_id, campaign_id)
+                  (ts,url,status,comment_count,error,portal_id,campaign_id)
                 VALUES (?,?,?,?,?,?,?)
-            """, (ts, t["url"], status, cc, err, t["portal_id"], t["campaign_id"]))
+            """, (
+                checked_at, target["url"], status, count, error,
+                target["portal_id"], target["campaign_id"]
+            ))
+
+            if count is not None:
+                current = conn.execute("""
+                    SELECT total_comments_count
+                      FROM campaigns_sync
+                     WHERE campaign_id=?
+                """, (target["campaign_id"],)).fetchone()
+                if current is None:
+                    raise RuntimeError(
+                        f"Campaign disappeared from SQLite mirror: {target['campaign_id']}"
+                    )
+
+                old_count = current["total_comments_count"]
+                old_count = int(old_count or 0)
+                if count != old_count:
+                    delta = count - old_count
+                    conn.execute("""
+                        UPDATE campaigns_sync
+                           SET last_comment_count=?,
+                               total_comments_count=?,
+                               change_detected=1,
+                               count_sync_pending=1,
+                               last_count_checked_at=?,
+                               count_state_initialized=1
+                         WHERE campaign_id=?
+                    """, (old_count, count, checked_at, target["campaign_id"]))
+                    changed += 1
+                    print(
+                        f"    PUBLIC COUNT CHANGE: {old_count} -> {count} ({delta:+d})"
+                    )
+                else:
+                    conn.execute("""
+                        UPDATE campaigns_sync
+                           SET last_count_checked_at=?, count_state_initialized=1
+                         WHERE campaign_id=?
+                    """, (checked_at, target["campaign_id"]))
+
             conn.commit()
 
-        if i < len(targets):
+        if index < len(targets):
             time.sleep(random.uniform(args.sleep_min, args.sleep_max))
 
-    print(f"\ndone: ok={ok} fail={fail} wrote={0 if args.dry_run else ok+fail} rows")
+    print(
+        f"\ndone: ok={ok} fail={fail} changed={changed} "
+        f"wrote={0 if args.dry_run else ok + fail} metric rows"
+    )
     conn.close()
+
 
 if __name__ == "__main__":
     main()
-
-# --- helper added in Step 7 (used by main below via monkeypatch) ---
-def _fail_streak(conn, campaign_id, cap=10):
-    n = 0
-    for (s,) in conn.execute(
-        "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
-        (campaign_id, cap)):
-        if s != "fail":
-            break
-        n += 1
-    return n
