@@ -52,9 +52,13 @@ BEGIN
         IF FOUND THEN
             INSERT INTO public.campaign_comment_history
                 (campaign_id, comment_count, checked_at)
-            VALUES
-                (updated_id, count_value, checked_value)
-            ON CONFLICT DO NOTHING;
+            SELECT updated_id, count_value, checked_value
+             WHERE NOT EXISTS (
+                SELECT 1
+                  FROM public.campaign_comment_history h
+                 WHERE h.campaign_id = updated_id
+                   AND h.checked_at = checked_value
+             );
 
             updated_ids := array_append(updated_ids, updated_id);
         ELSE
