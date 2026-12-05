@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Publish pending Stage A public-count changes to Supabase in one RPC request."""
-import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 import sys
 from dotenv import load_dotenv
 from supabase import create_client
@@ -75,9 +75,7 @@ def main():
                 f"""UPDATE campaigns_sync
                        SET count_sync_pending=0, count_synced_at=?
                      WHERE campaign_id IN ({placeholders})""",
-                [__import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ).isoformat(), *sorted(updated_ids)],
+                [datetime.now(timezone.utc).isoformat(), *sorted(updated_ids)],
             )
             conn.commit()
 
