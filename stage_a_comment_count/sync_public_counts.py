@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Publish pending Stage A public-count changes to Supabase in one RPC request."""
+"""Publish all current Stage A public counts to Supabase in one batch RPC.
+
+SQLite remains the local source of truth for counts after a campaign is first
+imported. Sending all active counts each run makes failed syncs retry naturally;
+the database function writes only rows whose total_comments_count changed.
+"""
 import os
 import sqlite3
-from datetime import datetime, timezone
 import sys
+
 from dotenv import load_dotenv
 from supabase import create_client
 
@@ -19,84 +24,44 @@ def main():
 
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
-    pending = list(conn.execute("""
-        SELECT campaign_id, last_comment_count, total_comments_count,
-               last_count_checked_at
+    rows = list(conn.execute("""
+        SELECT campaign_id, total_comments_count
           FROM campaigns_sync
          WHERE removed_at IS NULL
-           AND count_sync_pending=1
-           AND change_detected=1
+           AND total_comments_count IS NOT NULL
          ORDER BY portal_id, campaign_id
     """))
+    conn.close()
 
-    if not pending:
-        print("public-count batch: no pending changes")
-        conn.close()
+    if not rows:
+        print("public-count batch: no active campaign counts to publish")
         return
 
-    payload = []
-    for row in pending:
-        if row["total_comments_count"] is None or row["last_count_checked_at"] is None:
-            print(f"SKIP invalid pending count state: {row['campaign_id']}")
-            continue
-        payload.append({
+    payload = [
+        {
             "campaign_id": row["campaign_id"],
-            "last_comment_count": (
-                int(row["last_comment_count"])
-                if row["last_comment_count"] is not None else 0
-            ),
             "total_comments_count": int(row["total_comments_count"]),
-            "checked_at": row["last_count_checked_at"],
-        })
+        }
+        for row in rows
+    ]
 
-    if not payload:
-        print("public-count batch: no valid pending records; all remain pending")
-        conn.close()
-        sys.exit(1)
+    sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    response = sb.rpc(
+        "stage_a_update_public_counts",
+        {"p_updates": payload},
+    ).execute()
 
-    print(f"public-count batch: publishing {len(payload)} campaign update(s)")
-    try:
-        sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-        response = sb.rpc(
-            "stage_a_update_public_counts",
-            {"p_updates": payload},
-        ).execute()
+    result = response.data
+    if isinstance(result, list) and len(result) == 1 and isinstance(result[0], dict):
+        result = result[0]
+    if not isinstance(result, dict) or not isinstance(result.get("updated_ids"), list):
+        raise RuntimeError(f"Unexpected public-count RPC response: {result!r}")
 
-        result = response.data
-        if isinstance(result, list) and len(result) == 1 and isinstance(result[0], dict):
-            result = result[0]
-        if not isinstance(result, dict) or not isinstance(result.get("updated_ids"), list):
-            raise RuntimeError(f"Unexpected RPC response: {result!r}")
-
-        updated_ids = {str(value) for value in result["updated_ids"]}
-        if updated_ids:
-            placeholders = ",".join("?" for _ in updated_ids)
-            conn.execute(
-                f"""UPDATE campaigns_sync
-                       SET count_sync_pending=0, count_synced_at=?
-                     WHERE campaign_id IN ({placeholders})""",
-                [datetime.now(timezone.utc).isoformat(), *sorted(updated_ids)],
-            )
-            conn.commit()
-
-        not_updated = sorted(
-            row["campaign_id"] for row in pending
-            if row["campaign_id"] not in updated_ids
-        )
-        print(
-            f"public-count batch: confirmed={len(updated_ids)} "
-            f"still_pending={len(not_updated)}"
-        )
-        if not_updated:
-            print("  no matching Supabase row (or row not updateable): " +
-                  ", ".join(not_updated))
-            sys.exit(1)
-    except Exception as exc:
-        # Do not clear pending flags. The next Stage A run retries the batch.
-        print(f"ERROR: public-count batch failed; records remain pending: {exc}")
-        sys.exit(1)
-    finally:
-        conn.close()
+    print(
+        "public-count batch completed: "
+        f"sent={len(payload)} "
+        f"supabase_rows_changed={result.get('updated_count', len(result['updated_ids']))}"
+    )
 
 
 if __name__ == "__main__":
