@@ -40,7 +40,9 @@ fi
     "$PYTHON" scrape_from_sync.py
 
     echo "[5/6] Batch publishing public comment-count changes to Supabase"
-    "$PYTHON" sync_public_counts.py
+    if ! "$PYTHON" sync_public_counts.py; then
+        echo "WARNING: public-count batch failed; pending records will retry next run"
+    fi
 
     echo "[6/6] Sending portal reports"
     "$PYTHON" send_report_portal.py --email
