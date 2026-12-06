@@ -14,8 +14,19 @@ mkdir -p "$LOG_DIR"
 
 LOG_FILE="$LOG_DIR/stage_a_run_$(date +%Y%m%d_%H%M%S).log"
 
-# The pipeline runner may already hold this lock for the full A -> B run.
-# Direct/cron Stage A runs still acquire it here.
+# A direct/cron Stage A run must own the same global lock as the full pipeline.
+# The pipeline runner sets PIPELINE_LOCK_HELD=1 after acquiring that lock itself.
+if [[ "${PIPELINE_LOCK_HELD:-0}" != "1" ]]; then
+    PIPELINE_LOCK_FILE="/home/pi/hubspot_tiktok/pipeline.lock"
+    exec 8>"$PIPELINE_LOCK_FILE"
+    if ! flock -n 8; then
+        echo "=== STAGE A SKIPPED: another pipeline stage owns the global lock: $(date -Iseconds) ===" |
+            tee "$LOG_FILE"
+        exit 0
+    fi
+fi
+
+# Keep the Stage A-specific lock as a second guard against duplicate Stage A runs.
 if [[ "${STAGE_A_LOCK_HELD:-0}" != "1" ]]; then
     LOCK_FILE="$STAGE_A_DIR/run_stage_a.lock"
     exec 9>"$LOCK_FILE"
