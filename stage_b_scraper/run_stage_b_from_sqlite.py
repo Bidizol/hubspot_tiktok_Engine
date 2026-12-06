@@ -32,7 +32,7 @@ def now_utc() -> str:
 
 def safe_path_component(value, label: str) -> str:
     value = str(value if value is not None else "")
-    if not value or value in (".", "..") or any(ch in value for ch in ("/", "\\\\", "\\x00")):
+    if not value or value in (".", "..") or any(ch in value for ch in ("/", "\\\\", "\x00")):
         raise ValueError(f"Unsafe {label}: {value!r}")
     return value
 
@@ -83,7 +83,7 @@ def load_engine(data_dir: str | None = None):
     return module
 
 
-def require_schema(conn: sqlite3.Connection) -> None:
+def require_schema(conn: sqlite3.Connection, migrate: bool = True) -> None:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
         "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
