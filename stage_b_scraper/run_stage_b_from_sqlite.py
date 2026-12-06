@@ -43,7 +43,16 @@ def parse_video_target(url: str) -> tuple[str, str]:
     return video_id, author
 
 
-def load_engine():
+def load_engine(data_dir: str | None = None):
+    # Force one scraper worker on the Raspberry Pi; campaigns are also
+    # submitted one at a time by this adapter.
+    os.environ['MAX_WORKERS'] = '1'
+    if data_dir:
+        data_root = Path(data_dir).expanduser().resolve()
+        os.environ['CACHE_DIR'] = str(data_root / 'cache')
+        os.environ['OUTPUT_DIR'] = str(data_root / 'results')
+        os.environ['ERROR_REPORT_DIR'] = str(data_root / 'error_reports')
+        os.environ['DATABASE_PATH'] = str(data_root / 'scraper.sqlite3')
     if not ENGINE_FILE.is_file():
         raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
     sys.path.insert(0, str(STAGE_B_DIR))
@@ -68,7 +77,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
         raise RuntimeError("campaigns_sync is missing required columns: " + ", ".join(missing))
 
 
-def load_queue(conn: sqlite3.Connection, limit: int = 0):
+def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | None = None):
     sql = """
         SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
           FROM campaigns_sync
@@ -78,7 +87,11 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0):
            AND scrape_status IN ('pending', 'failed')
          ORDER BY portal_id, url, campaign_id
     """
-    rows = list(conn.execute(sql))
+    if campaign_name:
+        sql += " AND name = ?"
+        rows = list(conn.execute(sql, (campaign_name,)))
+    else:
+        rows = list(conn.execute(sql))
     return rows[:limit] if limit > 0 else rows
 
 
@@ -131,6 +144,9 @@ def run(args) -> int:
             return 2
 
     db_path = Path(args.db).expanduser().resolve()
+    if db_path != DEFAULT_DB.resolve() and not args.dry_run and not args.data_dir:
+        print('ERROR: --data-dir is required with a non-default/test database to isolate Stage B files.')
+        return 2
     if not db_path.is_file():
         print(f"ERROR: SQLite database not found: {db_path}")
         return 2
@@ -155,7 +171,7 @@ def run(args) -> int:
             )
             conn.commit()
 
-        queue = load_queue(conn, args.limit)
+        queue = load_queue(conn, args.limit, args.campaign_name)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
 
         for index, campaign in enumerate(queue, 1):
@@ -188,7 +204,7 @@ def run(args) -> int:
             print("Stage B: no pending or failed campaigns.")
             return 0
 
-        engine = load_engine()
+        engine = load_engine(args.data_dir)
         failures = 0
 
         # Process exactly one campaign at a time. No campaign-level parallelism.
@@ -278,6 +294,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Process Stage A campaign count changes through Stage B.")
     parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite database path")
     parser.add_argument("--limit", type=int, default=0, help="process/inspect only the first N queued campaigns")
+    parser.add_argument("--campaign-name", help="restrict processing to this exact campaign name")
+    parser.add_argument("--data-dir", help="isolated Stage B cache/results/diagnostics root (required with --db test copies)")
     parser.add_argument("--dry-run", action="store_true", help="list eligible campaigns without scraping or DB writes")
     args = parser.parse_args()
     if args.limit < 0:
