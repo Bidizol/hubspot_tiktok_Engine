@@ -106,6 +106,13 @@ def main():
 
         cur = existing[cid]
 
+        # This query contains only Supabase-active, non-deleted campaigns.
+        # Persist that authoritative status even when no other fields changed.
+        conn.execute(
+            "UPDATE campaigns_sync SET status=?, deleted_at=NULL WHERE campaign_id=?",
+            ("active", cid),
+        )
+
         # On the first Stage A observation for an existing campaign, seed the
         # local count from Supabase. Once Stage A has a successful observation,
         # SQLite owns the current count and must not be overwritten by this sync.
