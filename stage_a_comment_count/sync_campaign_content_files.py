@@ -2,7 +2,7 @@
 """Ensure local portal folders exist for active TikTok campaigns.
 
 Stage A owns campaign lifecycle and portal-folder creation only.
-Stage B owns numbered JSON scrape files inside each portal folder.
+Stage B owns one JSON scrape file per campaign, named exactly '<campaign name>.json'.
 This script never creates, renames, or deletes campaign data files.
 """
 import argparse
