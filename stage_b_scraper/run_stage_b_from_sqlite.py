@@ -8,6 +8,7 @@ remains the collection engine and is invoked for one campaign/video at a time.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib.util
 import os
 import re
@@ -96,10 +97,38 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
     conn.commit()
 
 
+def acquire_standalone_locks():
+    """Prevent a manual Stage B run from overlapping the pipeline or Stage A cron."""
+    handles = []
+    lock_paths = [
+        ROOT / "pipeline.lock",
+        ROOT / "stage_a_comment_count" / "run_stage_a.lock",
+    ]
+    try:
+        for lock_path in lock_paths:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = open(lock_path, "a+")
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                raise RuntimeError(f"Cannot start standalone Stage B; lock is busy: {lock_path}")
+            handles.append(handle)
+        return handles
+    except Exception:
+        for handle in reversed(handles):
+            handle.close()
+        raise
+
+
 def run(args) -> int:
+    standalone_locks = []
     if not args.dry_run and os.environ.get("PIPELINE_LOCK_HELD") != "1":
-        print("ERROR: Stage B must run under run_pipeline_ab.sh (global pipeline lock).")
-        return 2
+        try:
+            standalone_locks = acquire_standalone_locks()
+        except Exception as error:
+            print(f"ERROR: {error}")
+            return 2
 
     db_path = Path(args.db).expanduser().resolve()
     if not db_path.is_file():
@@ -241,6 +270,8 @@ def run(args) -> int:
 
     finally:
         conn.close()
+        for handle in reversed(standalone_locks):
+            handle.close()
 
 
 def main() -> int:
