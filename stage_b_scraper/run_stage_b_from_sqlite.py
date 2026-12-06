@@ -107,19 +107,24 @@ def require_schema(conn: sqlite3.Connection, migrate: bool = True) -> None:
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
-    sql = """
+    base_sql = """
         SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
            AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
-           AND (scrape_status IN ('pending', 'failed') OR campaign_id = ?)
     """
-    params = (force_campaign_id or "",)
-    rows = list(conn.execute(
-        sql + " ORDER BY CASE WHEN campaign_id = ? THEN 0 ELSE 1 END, portal_id, url, campaign_id",
-        (*params, force_campaign_id or ""),
-    ))
+    if force_campaign_id:
+        # Forced test mode is exclusive: never add unrelated pending campaigns.
+        rows = list(conn.execute(
+            base_sql + " AND campaign_id = ? ORDER BY portal_id, url, campaign_id",
+            (force_campaign_id,),
+        ))
+    else:
+        rows = list(conn.execute(
+            base_sql + " AND scrape_status IN ('pending', 'failed') "
+                       "ORDER BY portal_id, url, campaign_id"
+        ))
     return rows[:limit] if limit > 0 else rows
 
 
@@ -437,7 +442,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="process/inspect only the first N queued campaigns")
     parser.add_argument(
         "--force-campaign-id",
-        help="include this active campaign even if its scrape_status is already completed; other pending/failed campaigns remain queued",
+        help="process only this active campaign, regardless of scrape_status; excludes all other campaigns",
     )
     parser.add_argument("--data-dir", help="isolated Stage B cache/results/diagnostics root (required with --db test copies)")
     parser.add_argument("--content-dir", help="campaign JSON root; test databases default to <data-dir>/Content")
