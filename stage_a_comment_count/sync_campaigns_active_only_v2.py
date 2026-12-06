@@ -23,6 +23,10 @@ DB_FILE = os.path.join(BASE_DIR, "tiktok_metrics.db")
 LOCK_FILE = os.path.join(BASE_DIR, "sync.lock")
 PAGE_SIZE = 1000
 
+# Only these fields represent meaningful campaign changes for customer alerts.
+# Internal metadata timestamps and lifecycle bookkeeping still synchronize locally.
+NOTIFICATION_FIELDS = {"name", "keywords", "url", "expire_date"}
+
 SEL = (
     "id,portal_id,name,url,keywords,expire_date,total_comments_count,"
     "status,deleted_at,created_at,updated_at"
@@ -172,8 +176,9 @@ def sync_campaign_rows(conn, raw_rows, now):
 
             if diffs or count_value != cur.get("total_comments_count"):
                 for field, old, new in diffs:
-                    log_change(conn, cid, inc["portal_id"], field, old, new, now)
-                    field_changes += 1
+                    if field in NOTIFICATION_FIELDS:
+                        log_change(conn, cid, inc["portal_id"], field, old, new, now)
+                        field_changes += 1
 
                 conn.execute(
                     """
@@ -223,8 +228,9 @@ def sync_campaign_rows(conn, raw_rows, now):
                     archive_diffs.append((field, old_value, new_value))
 
             for field, old_value, new_value in archive_diffs:
-                log_change(conn, cid, cur["portal_id"], field, old_value, new_value, now)
-                field_changes += 1
+                if field in NOTIFICATION_FIELDS:
+                    log_change(conn, cid, cur["portal_id"], field, old_value, new_value, now)
+                    field_changes += 1
 
             if cur.get("removed_at") is None:
                 log_change(conn, cid, cur["portal_id"], "removed", cur.get("name"), None, now)
