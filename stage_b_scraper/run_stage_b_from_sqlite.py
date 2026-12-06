@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Run Stage B sequentially for campaigns queued by Stage A in SQLite.
-
-This adapter owns campaign-level Stage B state. The existing TikTok scraper
-remains the collection engine and is invoked for one campaign/video at a time.
-"""
+"""Run Stage B sequentially and persist each scrape into its Stage A campaign file."""
 
 from __future__ import annotations
 
 import argparse
 import fcntl
 import importlib.util
+import json
 import os
 import re
 import sqlite3
 import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,12 +21,34 @@ from urllib.parse import unquote, urlparse
 ROOT = Path(__file__).resolve().parents[1]
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
+CONTENT_DIR = ROOT / "Content"
 ENGINE_FILE = STAGE_B_DIR / "tiktokscraper-1.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 
 
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def safe_path_component(value, label: str) -> str:
+    value = str(value if value is not None else "")
+    if not value or value in (".", "..") or any(ch in value for ch in ("/", "\\\\", "\\x00")):
+        raise ValueError(f"Unsafe {label}: {value!r}")
+    return value
+
+
+def campaign_output_path(campaign) -> Path:
+    portal_id = safe_path_component(campaign["portal_id"], "portal_id")
+    name = safe_path_component(campaign["name"], "campaign name")
+    portal_dir = CONTENT_DIR / portal_id
+    if CONTENT_DIR.is_symlink() or (CONTENT_DIR.exists() and not CONTENT_DIR.is_dir()):
+        raise RuntimeError(f"Content root is not a safe directory: {CONTENT_DIR}")
+    if portal_dir.is_symlink() or (portal_dir.exists() and not portal_dir.is_dir()):
+        raise RuntimeError(f"Campaign portal path is not a safe directory: {portal_dir}")
+    path = portal_dir / f"{name}.json"
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise RuntimeError(f"Campaign output is not a regular file: {path}")
+    return path
 
 
 def parse_video_target(url: str) -> tuple[str, str]:
@@ -44,15 +64,13 @@ def parse_video_target(url: str) -> tuple[str, str]:
 
 
 def load_engine(data_dir: str | None = None):
-    # Force one scraper worker on the Raspberry Pi; campaigns are also
-    # submitted one at a time by this adapter.
-    os.environ['MAX_WORKERS'] = '1'
+    os.environ["MAX_WORKERS"] = "1"
     if data_dir:
         data_root = Path(data_dir).expanduser().resolve()
-        os.environ['CACHE_DIR'] = str(data_root / 'cache')
-        os.environ['OUTPUT_DIR'] = str(data_root / 'results')
-        os.environ['ERROR_REPORT_DIR'] = str(data_root / 'error_reports')
-        os.environ['DATABASE_PATH'] = str(data_root / 'scraper.sqlite3')
+        os.environ["CACHE_DIR"] = str(data_root / "cache")
+        os.environ["OUTPUT_DIR"] = str(data_root / "results")
+        os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
+        os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
     if not ENGINE_FILE.is_file():
         raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
     sys.path.insert(0, str(STAGE_B_DIR))
@@ -76,6 +94,16 @@ def require_schema(conn: sqlite3.Connection) -> None:
     if missing:
         raise RuntimeError("campaigns_sync is missing required columns: " + ", ".join(missing))
 
+    # These fields are Stage B's durable link to the campaign JSON output.
+    migrations = {
+        "scraped_comment_count": "INTEGER",
+        "scrape_output_file": "TEXT",
+    }
+    for column, sql_type in migrations.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {column} {sql_type}")
+    conn.commit()
+
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | None = None):
     sql = """
@@ -86,31 +114,127 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | No
            AND lower(COALESCE(status, '')) = 'active'
            AND scrape_status IN ('pending', 'failed')
     """
+    params = ()
     if campaign_name:
         sql += " AND name = ?"
-        rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id", (campaign_name,)))
-    else:
-        rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id"))
+        params = (campaign_name,)
+    rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id", params))
     return rows[:limit] if limit > 0 else rows
 
 
-def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=None):
+def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=None,
+                    scraped_comment_count=None, output_file=None):
     conn.execute(
         """
         UPDATE campaigns_sync
            SET scrape_status = ?,
                scrape_error = ?,
                last_scraped_public_count =
-                   CASE WHEN ? IS NULL THEN last_scraped_public_count ELSE ? END
+                   CASE WHEN ? IS NULL THEN last_scraped_public_count ELSE ? END,
+               scraped_comment_count =
+                   CASE WHEN ? IS NULL THEN scraped_comment_count ELSE ? END,
+               scrape_output_file =
+                   CASE WHEN ? IS NULL THEN scrape_output_file ELSE ? END
          WHERE campaign_id = ?
         """,
-        (status, error, last_scraped_count, last_scraped_count, campaign_id),
+        (
+            status, error,
+            last_scraped_count, last_scraped_count,
+            scraped_comment_count, scraped_comment_count,
+            output_file, output_file,
+            campaign_id,
+        ),
     )
     conn.commit()
 
 
+def persist_campaign_json(source_json: str, campaign, video_id: str,
+                          target_public_count: int) -> tuple[str, int]:
+    """Populate the Stage A placeholder; safely refresh only this campaign's own JSON."""
+    source_path = Path(source_json)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Scraper JSON output is missing: {source_path}")
+    with source_path.open("r", encoding="utf-8") as stream:
+        payload = json.load(stream)
+
+    comments = payload.get("comments") if isinstance(payload, dict) else None
+    if not isinstance(comments, list):
+        raise ValueError("Scraper JSON must contain a top-level comments array")
+    for item in comments:
+        if not isinstance(item, dict) or str(item.get("video_id", "")) != str(video_id):
+            raise ValueError("Scraper JSON contains an invalid comment or mismatched video ID")
+
+    destination = campaign_output_path(campaign)
+    if not destination.exists():
+        raise FileNotFoundError(
+            f"Stage A placeholder is missing; refusing to create a campaign file from Stage B: {destination}"
+        )
+
+    campaign_identity = {
+        "campaign_id": str(campaign["campaign_id"]),
+        "portal_id": str(campaign["portal_id"]),
+        "name": str(campaign["name"]),
+    }
+    if destination.stat().st_size > 0:
+        try:
+            with destination.open("r", encoding="utf-8") as stream:
+                existing_payload = json.load(stream)
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise RuntimeError(
+                f"Existing campaign JSON is non-empty but not valid JSON; refusing overwrite: {destination}"
+            ) from error
+        existing_identity = existing_payload.get("_campaign", {}) if isinstance(existing_payload, dict) else {}
+        if any(str(existing_identity.get(key, "")) != value for key, value in campaign_identity.items()):
+            raise RuntimeError(
+                f"Existing campaign JSON is not owned by this campaign; refusing overwrite: {destination}"
+            )
+
+    payload["_campaign"] = {
+        **campaign_identity,
+        "video_id": str(video_id),
+        "public_count_at_scrape": int(target_public_count),
+        "scraped_at_utc": now_utc(),
+    }
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=str(destination.parent)
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        try:
+            os.chmod(temporary_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        # The pipeline/Stage A locks serialize lifecycle changes while this
+        # atomic replacement populates or refreshes the verified campaign file.
+        os.replace(temporary_path, destination)
+        if os.name != "nt":
+            directory_fd = os.open(str(destination.parent), os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+    # Verify the final file before allowing SQLite to mark the scrape complete.
+    with destination.open("r", encoding="utf-8") as stream:
+        verified = json.load(stream)
+    if verified.get("_campaign", {}).get("campaign_id") != campaign_identity["campaign_id"]:
+        raise RuntimeError("Campaign JSON verification failed after write")
+    if not isinstance(verified.get("comments"), list):
+        raise RuntimeError("Campaign JSON verification failed: comments array missing")
+    return str(destination), len(verified["comments"])
+
+
 def acquire_standalone_locks():
-    """Prevent a manual Stage B run from overlapping the pipeline or Stage A cron."""
     handles = []
     lock_paths = [
         ROOT / "pipeline.lock",
@@ -144,7 +268,7 @@ def run(args) -> int:
 
     db_path = Path(args.db).expanduser().resolve()
     if db_path != DEFAULT_DB.resolve() and not args.dry_run and not args.data_dir:
-        print('ERROR: --data-dir is required with a non-default/test database to isolate Stage B files.')
+        print("ERROR: --data-dir is required with a non-default/test database to isolate Stage B files.")
         return 2
     if not db_path.is_file():
         print(f"ERROR: SQLite database not found: {db_path}")
@@ -156,9 +280,6 @@ def run(args) -> int:
 
     try:
         require_schema(conn)
-
-        # A previous process may have been interrupted after setting processing.
-        # The global pipeline lock guarantees no other pipeline is active here.
         if not args.dry_run:
             conn.execute(
                 """
@@ -176,29 +297,29 @@ def run(args) -> int:
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
+                output_path = campaign_output_path(campaign)
+                if not args.dry_run and not output_path.exists():
+                    raise FileNotFoundError(f"Stage A campaign placeholder is missing: {output_path}")
             except Exception as error:
                 print(
-                    f"[{index}/{len(queue)}] INVALID URL "
+                    f"[{index}/{len(queue)}] INVALID CAMPAIGN "
                     f"campaign={campaign['campaign_id']} name={campaign['name']!r}: {error}"
                 )
                 if not args.dry_run:
-                    update_campaign(
-                        conn, campaign["campaign_id"], "failed",
-                        f"URL_PARSE_ERROR: {str(error)[:900]}",
-                    )
+                    update_campaign(conn, campaign["campaign_id"], "failed",
+                                    f"CAMPAIGN_VALIDATION_ERROR: {str(error)[:850]}")
                 continue
 
             print(
                 f"[{index}/{len(queue)}] campaign={campaign['campaign_id']} "
                 f"portal={campaign['portal_id']} name={campaign['name']!r} "
                 f"video_id={video_id} public_count={campaign['total_comments_count']} "
-                f"status={campaign['scrape_status']}"
+                f"status={campaign['scrape_status']} output={output_path}"
             )
 
         if args.dry_run:
             print("DRY RUN: no scraper calls or SQLite status changes were made.")
             return 0
-
         if not queue:
             print("Stage B: no pending or failed campaigns.")
             return 0
@@ -206,7 +327,6 @@ def run(args) -> int:
         engine = load_engine(args.data_dir)
         failures = 0
 
-        # Process exactly one campaign at a time. No campaign-level parallelism.
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
@@ -214,9 +334,8 @@ def run(args) -> int:
                 failures += 1
                 continue
 
-            target_count = int(campaign["total_comments_count"])
+            target_count = int(campaign["total_comments_count"] or 0)
             update_campaign(conn, campaign["campaign_id"], "processing")
-
             run_id = "campaign_" + uuid.uuid4().hex
             print(
                 f"Stage B scraping [{index}/{len(queue)}]: "
@@ -225,14 +344,11 @@ def run(args) -> int:
 
             try:
                 result = engine.scrape_videos_and_export(
-                    [(video_id, author)],
-                    max_workers=1,
-                    run_id=run_id,
+                    [(video_id, author)], max_workers=1, run_id=run_id,
                 )
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
                     raise RuntimeError("Scraper returned an unexpected number of video results")
-
                 video_result = video_results[0]
                 if video_result.get("status") != "completed" or result.get("interrupted"):
                     detail = (
@@ -243,6 +359,11 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
+                outputs = result.get("outputs") or {}
+                output_file, actual_comment_count = persist_campaign_json(
+                    outputs.get("json_path", ""), campaign, video_id, target_count
+                )
+
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
                     (campaign["campaign_id"],),
@@ -250,35 +371,30 @@ def run(args) -> int:
                 current_count = int(current["total_comments_count"]) if current else None
 
                 if current_count == target_count:
-                    update_campaign(
-                        conn, campaign["campaign_id"], "completed",
-                        last_scraped_count=target_count,
-                    )
+                    final_status = "completed"
+                    error_message = None
                 else:
-                    # A newer Stage A count arrived during scraping. Do not mark it
-                    # as scraped; leave the campaign queued for another pass.
-                    update_campaign(
-                        conn, campaign["campaign_id"], "pending",
-                        "Public count changed while Stage B was scraping",
-                        last_scraped_count=target_count,
-                    )
+                    final_status = "pending"
+                    error_message = "Public count changed while Stage B was scraping"
 
-                outputs = result.get("outputs") or {}
+                update_campaign(
+                    conn, campaign["campaign_id"], final_status, error_message,
+                    last_scraped_count=target_count,
+                    scraped_comment_count=actual_comment_count,
+                    output_file=output_file,
+                )
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={video_result.get('status')} "
-                    f"comments={video_result.get('total_comments', 0)} "
-                    f"summary={outputs.get('summary_path')}"
+                    f"status={final_status} retrieved_comments={actual_comment_count} "
+                    f"public_count_at_scrape={target_count} output={output_file} "
+                    f"run_summary={outputs.get('summary_path')}"
                 )
 
             except Exception as error:
                 failures += 1
                 message = f"{type(error).__name__}: {str(error)[:850]}"
                 update_campaign(conn, campaign["campaign_id"], "failed", message)
-                print(
-                    f"Stage B FAILED: campaign={campaign['campaign_id']} "
-                    f"error={message}"
-                )
+                print(f"Stage B FAILED: campaign={campaign['campaign_id']} error={message}")
 
         print(f"Stage B finished: campaigns={len(queue)} failures={failures}")
         return 0 if failures == 0 else 2
