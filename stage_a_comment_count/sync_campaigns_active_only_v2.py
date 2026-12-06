@@ -158,6 +158,8 @@ def sync_campaign_rows(conn, raw_rows, now):
 
             was_archived = cur.get("removed_at") is not None
             if was_archived:
+                # A campaign returning to active is a meaningful lifecycle event.
+                log_change(conn, cid, inc["portal_id"], "created", None, inc["name"], now)
                 diffs.append(("removed_at", cur.get("removed_at"), None))
 
             # SQLite owns the count after Stage A has successfully observed it.
