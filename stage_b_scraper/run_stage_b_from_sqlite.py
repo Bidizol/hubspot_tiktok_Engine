@@ -209,7 +209,7 @@ def persist_campaign_json(source_json: str, campaign, video_id: str,
             pass
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
-            stream.write("\\n")
+            stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
         # The pipeline/Stage A locks serialize lifecycle changes while this
