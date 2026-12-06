@@ -15,7 +15,7 @@ BASE_DIR = Path("/home/pi/hubspot_tiktok/stage_a_comment_count")
 DB_FILE = BASE_DIR / "tiktok_metrics.db"
 LOCK_FILE = BASE_DIR / "sync.lock"
 CONTENT_DIR = Path("/home/pi/hubspot_tiktok/Content")
-STATE_TABLE = "content_sync_state"
+STATE_TABLE = "content_sync_state_v2"
 
 
 def fail(message):
