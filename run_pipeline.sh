@@ -13,7 +13,7 @@ LOCK_FILE="$ROOT/pipeline.lock"
 
 STAGE_B_ONLY=0
 DB_PATH=""
-CAMPAIGN_NAME=""
+FORCE_CAMPAIGN_ID=""
 LIMIT=0
 DRY_RUN=0
 DATA_DIR=""
@@ -22,12 +22,12 @@ while (($#)); do
     case "$1" in
         --stage-b-only) STAGE_B_ONLY=1; shift ;;
         --db) DB_PATH="${2:?Missing value for --db}"; shift 2 ;;
-        --campaign-name) CAMPAIGN_NAME="${2:?Missing value for --campaign-name}"; shift 2 ;;
+        --force-campaign-id) FORCE_CAMPAIGN_ID="${2:?Missing value for --force-campaign-id}"; shift 2 ;;
         --limit) LIMIT="${2:?Missing value for --limit}"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --data-dir) DATA_DIR="${2:?Missing value for --data-dir}"; shift 2 ;;
         -h|--help)
-            echo "Usage: run_pipeline.sh [--stage-b-only] [--db PATH] [--campaign-name NAME] [--limit N] [--dry-run] [--data-dir PATH]"
+            echo "Usage: run_pipeline.sh [--stage-b-only] [--db PATH] [--force-campaign-id ID] [--limit N] [--dry-run] [--data-dir PATH]"
             exit 0
             ;;
         *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -40,7 +40,7 @@ if ! [[ "$LIMIT" =~ ^[0-9]+$ ]]; then
 fi
 
 # Stage A is never run in test/dry-run mode. Those options are Stage B-only.
-if (( STAGE_B_ONLY == 0 )) && { (( DRY_RUN == 1 )) || [[ -n "$DB_PATH$CAMPAIGN_NAME$DATA_DIR" ]] || (( LIMIT > 0 )); }; then
+if (( STAGE_B_ONLY == 0 )) && { (( DRY_RUN == 1 )) || [[ -n "$DB_PATH$FORCE_CAMPAIGN_ID$DATA_DIR" ]] || (( LIMIT > 0 )); }; then
     echo "Test/filter options require --stage-b-only; refusing to run Stage A with test arguments." >&2
     exit 2
 fi
@@ -68,7 +68,7 @@ fi
     echo "=== STAGE B START ==="
     args=()
     [[ -n "$DB_PATH" ]] && args+=(--db "$DB_PATH")
-    [[ -n "$CAMPAIGN_NAME" ]] && args+=(--campaign-name "$CAMPAIGN_NAME")
+    [[ -n "$FORCE_CAMPAIGN_ID" ]] && args+=(--force-campaign-id "$FORCE_CAMPAIGN_ID")
     (( LIMIT > 0 )) && args+=(--limit "$LIMIT")
     (( DRY_RUN == 1 )) && args+=(--dry-run)
     [[ -n "$DATA_DIR" ]] && args+=(--data-dir "$DATA_DIR")
