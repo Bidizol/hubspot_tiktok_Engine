@@ -14,14 +14,19 @@ mkdir -p "$LOG_DIR"
 
 LOG_FILE="$LOG_DIR/stage_a_run_$(date +%Y%m%d_%H%M%S).log"
 
-# Prevent overlapping Stage A executions.
-LOCK_FILE="$STAGE_A_DIR/run_stage_a.lock"
-exec 9>"$LOCK_FILE"
+# The pipeline runner may already hold this lock for the full A -> B run.
+# Direct/cron Stage A runs still acquire it here.
+if [[ "${STAGE_A_LOCK_HELD:-0}" != "1" ]]; then
+    LOCK_FILE="$STAGE_A_DIR/run_stage_a.lock"
+    exec 9>"$LOCK_FILE"
 
-if ! flock -n 9; then
-    echo "=== STAGE A SKIPPED: another run is still active: $(date -Iseconds) ===" |
-        tee "$LOG_FILE"
-    exit 0
+    if ! flock -n 9; then
+        echo "=== STAGE A SKIPPED: another pipeline/stage A run is active: $(date -Iseconds) ===" |
+            tee "$LOG_FILE"
+        exit 0
+    fi
+else
+    echo "=== STAGE A: using lock held by pipeline runner ==="
 fi
 
 {
