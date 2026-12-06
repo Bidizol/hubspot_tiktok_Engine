@@ -271,6 +271,12 @@ def run(args) -> int:
     if db_path != DEFAULT_DB.resolve() and not args.dry_run and not args.data_dir:
         print("ERROR: --data-dir is required with a non-default/test database to isolate Stage B files.")
         return 2
+    global CONTENT_DIR
+    if args.content_dir:
+        CONTENT_DIR = Path(args.content_dir).expanduser().resolve()
+    elif db_path != DEFAULT_DB.resolve():
+        # A test database must never write into the live campaign Content tree.
+        CONTENT_DIR = Path(args.data_dir).expanduser().resolve() / "Content"
     if not db_path.is_file():
         print(f"ERROR: SQLite database not found: {db_path}")
         return 2
@@ -412,6 +418,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0, help="process/inspect only the first N queued campaigns")
     parser.add_argument("--campaign-name", help="restrict processing to this exact campaign name")
     parser.add_argument("--data-dir", help="isolated Stage B cache/results/diagnostics root (required with --db test copies)")
+    parser.add_argument("--content-dir", help="campaign JSON root; test databases default to <data-dir>/Content")
     parser.add_argument("--dry-run", action="store_true", help="list eligible campaigns without scraping or DB writes")
     args = parser.parse_args()
     if args.limit < 0:
