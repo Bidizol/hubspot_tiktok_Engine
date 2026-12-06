@@ -144,7 +144,8 @@ def main():
 
     conn = sqlite3.connect(db_file)
     conn.row_factory = sqlite3.Row
-    ensure_campaign_tracking_schema(conn)
+    if not args.dry_run:
+        ensure_campaign_tracking_schema(conn)
     targets = load_targets(conn)
     if args.limit:
         targets = targets[:args.limit]
