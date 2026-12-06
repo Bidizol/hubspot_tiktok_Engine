@@ -19,6 +19,26 @@ PAGE_DATA  = re.compile(
     r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">(.*?)</script>',
     re.S)
 
+def ensure_campaign_tracking_schema(conn):
+    """Add Stage B tracking columns without changing existing campaign data."""
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
+    }
+    additions = {
+        "previous_total_comments_count": "INTEGER",
+        "comment_count_change": "INTEGER NOT NULL DEFAULT 0",
+        "scrape_status": "TEXT NOT NULL DEFAULT 'idle'",
+        "last_scraped_public_count": "INTEGER",
+        "scrape_error": "TEXT",
+    }
+    for name, declaration in additions.items():
+        if name not in columns:
+            conn.execute(
+                f"ALTER TABLE campaigns_sync ADD COLUMN {name} {declaration}"
+            )
+    conn.commit()
+
+
 def load_targets(conn):
     return list(conn.execute("""
         SELECT campaign_id, portal_id, name, url, total_comments_count
@@ -113,14 +133,18 @@ def main():
     ap.add_argument("--sleep-min", type=float, default=6.0)
     ap.add_argument("--sleep-max", type=float, default=15.0)
     ap.add_argument("--dry-run", action="store_true",
-                    help="don't write to metrics_v2, only print")
+                    help="don't write to metrics_v2 or campaign counts, only print")
+    ap.add_argument("--db", default=DB_FILE,
+                    help="SQLite database path; use a copied database for testing")
     args = ap.parse_args()
 
-    if not os.path.exists(DB_FILE):
-        sys.exit(f"FATAL: {DB_FILE} missing")
+    db_file = os.path.abspath(args.db)
+    if not os.path.exists(db_file):
+        sys.exit(f"FATAL: {db_file} missing")
 
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(db_file)
     conn.row_factory = sqlite3.Row
+    ensure_campaign_tracking_schema(conn)
     targets = load_targets(conn)
     if args.limit:
         targets = targets[:args.limit]
@@ -152,18 +176,38 @@ def main():
                 VALUES (?,?,?,?,?,?,?)
             """, (ts, t["url"], status, cc, err, t["portal_id"], t["campaign_id"]))
 
-            # Update the campaign's current public count only after a successful fetch.
+            # Record the latest public-count transition. Only increases create
+            # Stage B work; decreases are recorded but do not trigger a scrape.
             if cc is not None:
                 old_count = t["total_comments_count"]
-                if old_count is None or int(old_count) != cc:
+                if old_count is None:
                     conn.execute("""
                         UPDATE campaigns_sync
-                           SET total_comments_count=?
+                           SET total_comments_count=?,
+                               previous_total_comments_count=NULL,
+                               comment_count_change=0,
+                               scrape_status='idle'
                          WHERE campaign_id=?
                     """, (cc, t["campaign_id"]))
+                    print(f"    SQLITE PUBLIC COUNT INITIALIZED: NULL -> {cc}")
+                elif int(old_count) != cc:
+                    delta = cc - int(old_count)
+                    scrape_status = "pending" if delta > 0 else "not_required"
+                    conn.execute("""
+                        UPDATE campaigns_sync
+                           SET previous_total_comments_count=?,
+                               total_comments_count=?,
+                               comment_count_change=?,
+                               scrape_status=?,
+                               scrape_error=NULL
+                         WHERE campaign_id=?
+                    """, (
+                        int(old_count), cc, delta, scrape_status,
+                        t["campaign_id"],
+                    ))
                     print(
-                        f"    SQLITE PUBLIC COUNT UPDATED: "
-                        f"{old_count if old_count is not None else 'NULL'} -> {cc}"
+                        f"    SQLITE PUBLIC COUNT UPDATED: {old_count} -> {cc} "
+                        f"(change={delta:+d}, scrape_status={scrape_status})"
                     )
 
             conn.commit()
