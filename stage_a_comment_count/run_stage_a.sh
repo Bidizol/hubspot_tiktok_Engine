@@ -32,9 +32,9 @@ if [[ "${STAGE_A_LOCK_HELD:-0}" != "1" ]]; then
     exec 9>"$LOCK_FILE"
 
     if ! flock -n 9; then
-        echo "=== STAGE A SKIPPED: another pipeline/stage A run is active: $(date -Iseconds) ===" |
+        echo "=== STAGE A LOCK ERROR: another Stage A process is active: $(date -Iseconds) ===" |
             tee "$LOG_FILE"
-        exit 0
+        exit 2
     fi
 else
     echo "=== STAGE A: using lock held by pipeline runner ==="
