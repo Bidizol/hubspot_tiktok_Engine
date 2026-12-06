@@ -8,6 +8,7 @@ Stage A owns total_comments_count after its first successful observation.
 """
 import os
 import sys
+import argparse
 import fcntl
 import sqlite3
 from datetime import datetime, timezone
@@ -266,10 +267,23 @@ def sync_campaign_rows(conn, raw_rows, now):
 
 
 def main():
-    if not os.path.exists(DB_FILE):
-        sys.exit(f"FATAL: {DB_FILE} missing")
+    parser = argparse.ArgumentParser(
+        description="Sync active Supabase TikTok campaigns into a local SQLite database."
+    )
+    parser.add_argument(
+        "--db",
+        default=DB_FILE,
+        help="SQLite database path. Use a copied database for a safe local test.",
+    )
+    args = parser.parse_args()
 
-    with open(LOCK_FILE, "w") as lock:
+    db_file = os.path.abspath(args.db)
+    lock_file = LOCK_FILE if db_file == os.path.abspath(DB_FILE) else db_file + ".sync.lock"
+
+    if not os.path.exists(db_file):
+        sys.exit(f"FATAL: {db_file} missing")
+
+    with open(lock_file, "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -279,7 +293,7 @@ def main():
         raw = fetch_campaigns(sb)
         now = datetime.now(timezone.utc).isoformat()
 
-        conn = sqlite3.connect(DB_FILE)
+        conn = sqlite3.connect(db_file)
         conn.row_factory = sqlite3.Row
         try:
             result = sync_campaign_rows(conn, raw, now)
@@ -287,6 +301,7 @@ def main():
             conn.close()
 
         print(f"campaign sync at {now}")
+        print(f"  database={db_file}")
         for key, value in result.items():
             print(f"  {key}={value}")
 
