@@ -112,7 +112,7 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str 
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
-           AND lower(COALESCE(status, '')) = 'active'
+           AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
            AND (scrape_status IN ('pending', 'failed') OR campaign_id = ?)
     """
     params = (force_campaign_id or "",)
@@ -296,7 +296,7 @@ def run(args) -> int:
                  WHERE scrape_status = 'processing'
                    AND removed_at IS NULL
                    AND deleted_at IS NULL
-                   AND lower(COALESCE(status, '')) = 'active'
+                   AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
                 """
             )
             conn.commit()
@@ -308,7 +308,7 @@ def run(args) -> int:
                  WHERE campaign_id = ?
                    AND removed_at IS NULL
                    AND deleted_at IS NULL
-                   AND lower(COALESCE(status, '')) = 'active'
+                   AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
                 """,
                 (args.force_campaign_id,),
             ).fetchone()
