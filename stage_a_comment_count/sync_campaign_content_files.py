@@ -36,8 +36,6 @@ def load_campaigns(conn):
         SELECT campaign_id, portal_id, name
         FROM campaigns_sync
         WHERE removed_at IS NULL
-          AND deleted_at IS NULL
-          AND lower(COALESCE(status, '')) = 'active'
         ORDER BY portal_id, name
     """).fetchall()
 
