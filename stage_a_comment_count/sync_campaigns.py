@@ -76,6 +76,8 @@ def main():
             "keywords":    r.get("keywords") or "",
             "expire_date": r.get("expire_date"),
             "total_comments_count": int(r.get("total_comments_count") or 0),
+            "status": "active",
+            "deleted_at": None,
         }
 
     conn = sqlite3.connect(DB_FILE)
@@ -92,11 +94,11 @@ def main():
             conn.execute("""
                 INSERT INTO campaigns_sync
                   (campaign_id,portal_id,name,url,keywords,expire_date,
-                   total_comments_count,synced_at,removed_at)
-                VALUES (?,?,?,?,?,?,?,?,NULL)
+                   total_comments_count,status,deleted_at,synced_at,removed_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
             """, (inc["campaign_id"], inc["portal_id"], inc["name"],
                   inc["url"], inc["keywords"], inc["expire_date"],
-                  inc["total_comments_count"], now))
+                  inc["total_comments_count"], inc["status"], inc["deleted_at"], now))
             log_change(conn, cid, inc["portal_id"], "created", None,
                        inc["name"], now)
             added += 1
@@ -141,10 +143,10 @@ def main():
             conn.execute("""
                 UPDATE campaigns_sync
                    SET portal_id=?, name=?, url=?, keywords=?, expire_date=?,
-                       synced_at=?, removed_at=NULL
+                       status=?, deleted_at=NULL, synced_at=?, removed_at=NULL
                  WHERE campaign_id=?
             """, (inc["portal_id"], inc["name"], inc["url"], inc["keywords"],
-                  inc["expire_date"], now, cid))
+                  inc["expire_date"], inc["status"], now, cid))
             updated += 1
 
     for cid, cur in existing.items():
