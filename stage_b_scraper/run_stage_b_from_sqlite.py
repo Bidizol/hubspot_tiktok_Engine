@@ -32,7 +32,7 @@ def now_utc() -> str:
 
 def safe_path_component(value, label: str) -> str:
     value = str(value if value is not None else "")
-    if not value or value in (".", "..") or any(ch in value for ch in ("/", "\\\\", "\x00")):
+    if not value or value in (".", "..") or any(ch in value for ch in ("/", "\\", "\x00")):
         raise ValueError(f"Unsafe {label}: {value!r}")
     return value
 
@@ -106,20 +106,20 @@ def require_schema(conn: sqlite3.Connection, migrate: bool = True) -> None:
         conn.commit()
 
 
-def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | None = None):
+def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     sql = """
         SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
            AND lower(COALESCE(status, '')) = 'active'
-           AND scrape_status IN ('pending', 'failed')
+           AND (scrape_status IN ('pending', 'failed') OR campaign_id = ?)
     """
-    params = ()
-    if campaign_name:
-        sql += " AND name = ?"
-        params = (campaign_name,)
-    rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id", params))
+    params = (force_campaign_id or "",)
+    rows = list(conn.execute(
+        sql + " ORDER BY CASE WHEN campaign_id = ? THEN 0 ELSE 1 END, portal_id, url, campaign_id",
+        (*params, force_campaign_id or ""),
+    ))
     return rows[:limit] if limit > 0 else rows
 
 
@@ -294,11 +294,30 @@ def run(args) -> int:
                    SET scrape_status = 'pending',
                        scrape_error = 'Recovered after an interrupted Stage B run'
                  WHERE scrape_status = 'processing'
+                   AND removed_at IS NULL
+                   AND deleted_at IS NULL
+                   AND lower(COALESCE(status, '')) = 'active'
                 """
             )
             conn.commit()
 
-        queue = load_queue(conn, args.limit, args.campaign_name)
+        if args.force_campaign_id:
+            forced = conn.execute(
+                """
+                SELECT 1 FROM campaigns_sync
+                 WHERE campaign_id = ?
+                   AND removed_at IS NULL
+                   AND deleted_at IS NULL
+                   AND lower(COALESCE(status, '')) = 'active'
+                """,
+                (args.force_campaign_id,),
+            ).fetchone()
+            if forced is None:
+                raise RuntimeError(
+                    f"Forced campaign is missing or inactive: {args.force_campaign_id}"
+                )
+
+        queue = load_queue(conn, args.limit, args.force_campaign_id)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
 
         for index, campaign in enumerate(queue, 1):
@@ -416,7 +435,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Process Stage A campaign count changes through Stage B.")
     parser.add_argument("--db", default=str(DEFAULT_DB), help="SQLite database path")
     parser.add_argument("--limit", type=int, default=0, help="process/inspect only the first N queued campaigns")
-    parser.add_argument("--campaign-name", help="restrict processing to this exact campaign name")
+    parser.add_argument(
+        "--force-campaign-id",
+        help="include this active campaign even if its scrape_status is already completed; other pending/failed campaigns remain queued",
+    )
     parser.add_argument("--data-dir", help="isolated Stage B cache/results/diagnostics root (required with --db test copies)")
     parser.add_argument("--content-dir", help="campaign JSON root; test databases default to <data-dir>/Content")
     parser.add_argument("--dry-run", action="store_true", help="list eligible campaigns without scraping or DB writes")
