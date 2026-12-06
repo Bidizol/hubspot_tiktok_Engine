@@ -85,13 +85,12 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | No
            AND deleted_at IS NULL
            AND lower(COALESCE(status, '')) = 'active'
            AND scrape_status IN ('pending', 'failed')
-         ORDER BY portal_id, url, campaign_id
     """
     if campaign_name:
         sql += " AND name = ?"
-        rows = list(conn.execute(sql, (campaign_name,)))
+        rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id", (campaign_name,)))
     else:
-        rows = list(conn.execute(sql))
+        rows = list(conn.execute(sql + " ORDER BY portal_id, url, campaign_id"))
     return rows[:limit] if limit > 0 else rows
 
 
