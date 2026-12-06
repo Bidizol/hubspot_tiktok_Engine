@@ -99,10 +99,11 @@ def require_schema(conn: sqlite3.Connection, migrate: bool = True) -> None:
         "scraped_comment_count": "INTEGER",
         "scrape_output_file": "TEXT",
     }
-    for column, sql_type in migrations.items():
-        if column not in existing:
-            conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {column} {sql_type}")
-    conn.commit()
+    if migrate:
+        for column, sql_type in migrations.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {column} {sql_type}")
+        conn.commit()
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, campaign_name: str | None = None):
