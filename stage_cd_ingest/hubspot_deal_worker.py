@@ -384,13 +384,18 @@ def fetch_active_campaign_ids(sb: Any) -> set[str]:
     while True:
         rows = (
             sb.table("campaigns")
-            .select("id")
+            .select("id,expire_date")
             .eq("status", "active")
             .is_("deleted_at", "null")
             .range(start, start + 499)
             .execute()
         ).data or []
-        active.update(str(row["id"]) for row in rows if row.get("id"))
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            campaign_id = row.get("id")
+            expires_at = _parse_timestamp(row.get("expire_date"))
+            if campaign_id and (expires_at is None or expires_at > now):
+                active.add(str(campaign_id))
         if len(rows) < 500:
             return active
         start += len(rows)
