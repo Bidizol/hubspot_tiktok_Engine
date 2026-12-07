@@ -153,3 +153,100 @@ that these point to a dedicated test project before applying the test.
 
 Do not add Stage C to run_pipeline.sh, change cron, synchronize leads to
 Supabase, or create HubSpot deals until this isolated local test passes.
+
+
+## Isolated HubSpot deal worker (not activated)
+
+`hubspot_deal_worker.py` is a separate process that claims Supabase leads and
+creates or recovers their HubSpot deals. It does not call Stage A, Stage B, or
+the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
+
+### Safety contract
+
+- Preview is the default. Without `--apply`, it only reads active campaigns
+  and eligible queue rows. It does not claim leads, refresh OAuth tokens, or
+  contact HubSpot.
+- `--apply` is required for queue claims, OAuth refreshes, and deal creation.
+  Do not use it until the Supabase RPC SQL has been reviewed and applied and
+  the user has explicitly authorized a controlled deal-creation test.
+- One run is limited to at most 300 leads.
+- Queue claims are atomic, use `FOR UPDATE SKIP LOCKED`, and carry a lease
+  and per-lead claim token. Expired claims can be recovered after a crash.
+- Every lead is searched in HubSpot by `tiktok_lead_external_id` before
+  creation. After an uncertain create outcome (timeout or server error), the
+  worker searches again and does not immediately issue another create.
+- A lead is marked `created` and `processed_at` is set only after a HubSpot
+  deal ID is verified and the matching claim token is still valid.
+- OAuth access and refresh tokens remain encrypted using the existing AES-GCM
+  representation. Refresh uses HubSpot's date-versioned
+  `/oauth/2026-03/token` endpoint and persists both tokens when HubSpot
+  returns a rotated refresh token.
+- The worker expects encryption key version 1. Other versions fail closed;
+  no automatic key migration is attempted.
+- Credentials are read from environment variables. The worker accepts
+  `SUPABASE_SERVICE_ROLE_KEY` or the existing `SUPABASE_KEY` name, plus
+  `HUBSPOT_CLIENT_ID`, `HUBSPOT_CLIENT_SECRET`, and `ENCRYPTION_KEY`.
+  Never put the service-role key or HubSpot secrets in browser code or logs.
+- The global lock defaults to this checkout's `pipeline.lock`. When testing
+  from a separate worktree while the production pipeline may run, set
+  `PIPELINE_LOCK_PATH=/home/pi/hubspot_tiktok/pipeline.lock`.
+
+### Supabase SQL contract
+
+`sql/hubspot_deal_worker_rpc.sql` defines the atomic claim, completion,
+failure, and per-portal OAuth refresh-lease functions. It is a reviewed
+SQL artifact only; this branch commit does not apply it to Supabase.
+
+The functions use `SECURITY INVOKER`, an empty search path, and explicit
+function grants restricted to `service_role`. The worker requires these
+functions to exist before `--apply` can work. Apply them only after reviewing
+the SQL and explicitly authorizing the live schema change. Verify the
+function privileges and run Supabase security advisors afterward.
+
+### Preserved HubSpot deal presentation
+
+The worker keeps the original deal title and the original five description
+lines in the same order:
+
+```text
+TikTok Lead: (@username)
+
+Campaign: <campaign name>
+User: <TikTok username>
+Keyword: <matched keyword>
+Comment: <original comment text>
+Video: <TikTok video URL>
+Reply back: ↗ https://www.tiktok.com/@username
+```
+
+The new `tiktok_lead_external_id` property is technical and does not alter
+the visible title. The existing `tiktok_source_url` property is not changed
+or populated by this worker because the old worker did not populate it.
+
+The Reply back line includes the full TikTok profile URL. Whether HubSpot's
+standard multiline Description field renders the URL as a clickable link
+must still be verified in the deal UI; the icon's click behavior is not
+assumed.
+
+### Tests
+
+Run from the repository root:
+
+```bash
+venv/bin/python3 -m unittest -v \
+  stage_cd_ingest.tests.test_hubspot_deal_worker \
+  stage_cd_ingest.tests.test_stage_c \
+  stage_cd_ingest.tests.test_sync_leads_to_supabase
+```
+
+These are isolated tests with mocked Supabase and HubSpot responses. They do
+not create real deals or refresh real OAuth tokens.
+
+### Current activation boundary
+
+The 15 controlled Colorless Nike leads are already in Supabase with
+`deal_status='pending'`. They have no HubSpot deal IDs and no
+`processed_at` values. Do not run the worker with `--apply` until the RPC
+SQL has been reviewed/applied and the controlled deal-creation test is
+explicitly approved. No production pipeline, cron, Stage A, or Stage B
+changes are part of this worker.
