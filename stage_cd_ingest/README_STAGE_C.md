@@ -172,6 +172,8 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 - One run is limited to at most 300 leads.
 - Queue claims are atomic, use `FOR UPDATE SKIP LOCKED`, and carry a lease
   and per-lead claim token. Expired claims can be recovered after a crash.
+- Every HubSpot CRM request is paced at a minimum 110 ms interval to stay
+  below the existing worker's 10-requests-per-second operating target.
 - Every lead is searched in HubSpot by `tiktok_lead_external_id` before
   creation. After an uncertain create outcome (timeout or server error), the
   worker searches again and does not immediately issue another create.
