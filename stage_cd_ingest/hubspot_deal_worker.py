@@ -30,7 +30,7 @@ DEFAULT_LIMIT = 300
 MAX_LIMIT = 300
 DEFAULT_LEASE_SECONDS = 300
 HUBSPOT_API_BASE = "https://api.hubapi.com/crm/2026-09/objects/deals"
-HUBSPOT_CREATE_DELAY_SECONDS = 0.1
+HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS = 0.11
 MAX_RATE_LIMIT_ATTEMPTS = 3
 
 
@@ -110,15 +110,34 @@ def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
 
 
 class HubSpotDealsAPI:
-    def __init__(self, http_client: Any | None = None):
+    def __init__(
+        self,
+        http_client: Any | None = None,
+        *,
+        sleep=time.sleep,
+        monotonic=time.monotonic,
+    ):
         self.http = http_client or httpx.Client(timeout=30.0)
         self._owns_http = http_client is None
+        self.sleep = sleep
+        self.monotonic = monotonic
+        self._last_request_at: float | None = None
 
     def close(self) -> None:
         if self._owns_http:
             self.http.close()
 
+    def _pace(self) -> None:
+        now = self.monotonic()
+        if self._last_request_at is not None:
+            remaining = HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS - (now - self._last_request_at)
+            if remaining > 0:
+                self.sleep(remaining)
+                now = self.monotonic()
+        self._last_request_at = now
+
     def _post(self, url: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        self._pace()
         response = self.http.post(
             url,
             headers={
@@ -247,7 +266,6 @@ def process_claimed_lead(
                 return "retry"
             return "recovered"
 
-        sleep(HUBSPOT_CREATE_DELAY_SECONDS)
         for attempt in range(MAX_RATE_LIMIT_ATTEMPTS):
             try:
                 deal_id = api.create(token, properties)
