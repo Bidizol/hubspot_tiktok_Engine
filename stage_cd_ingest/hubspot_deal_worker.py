@@ -7,8 +7,10 @@ HubSpot deal creation. This worker does not read or modify Stage A/B/SQLite.
 from __future__ import annotations
 
 import argparse
+import email.utils
 import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -64,8 +66,17 @@ def _response_error(response: httpx.Response) -> HubSpotAPIError:
     if raw_retry:
         try:
             retry_after = max(0.0, float(raw_retry))
-        except ValueError:
-            retry_after = None
+        except (TypeError, ValueError):
+            try:
+                retry_at = email.utils.parsedate_to_datetime(raw_retry)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                retry_after = max(
+                    0.0,
+                    (retry_at.astimezone(timezone.utc) - datetime.now(timezone.utc)).total_seconds(),
+                )
+            except (TypeError, ValueError, OverflowError):
+                retry_after = None
     return HubSpotAPIError(
         response.status_code,
         f"HubSpot API returned HTTP {response.status_code}",
@@ -216,9 +227,14 @@ def fail_claim(
     error: str,
     *,
     permanent: bool = False,
+    retry_seconds: int | None = None,
 ) -> bool:
     attempts = int(lead.get("retry_count") or 0) + 1
-    delay = min(3600, 60 * (2 ** min(attempts - 1, 6)))
+    delay = (
+        max(1, min(2_592_000, int(retry_seconds)))
+        if retry_seconds is not None
+        else min(3600, 60 * (2 ** min(attempts - 1, 6)))
+    )
     response = sb.rpc(
         "fail_comment_lead",
         {
@@ -251,10 +267,8 @@ def process_claimed_lead(
     lead: dict[str, Any],
     token_provider: HubSpotTokenProvider,
     api: HubSpotDealsAPI,
-    *,
-    sleep=time.sleep,
 ) -> str:
-    """Return created, recovered, retry, or failed. Never blindly replay an uncertain create."""
+    """Process one leased lead; defer rate-limit retries instead of sleeping on a lease."""
     portal_id = str(lead["portal_id"])
     external_id = str(lead["external_id"])
 
@@ -268,59 +282,34 @@ def process_claimed_lead(
         token = token_provider.get_access_token(portal_id)
         existing_id = _find_existing(api, token, external_id)
         if existing_id:
-            if not complete_claim(sb, lead, existing_id):
-                return "retry"
-            return "recovered"
+            return "recovered" if complete_claim(sb, lead, existing_id) else "retry"
 
-        for attempt in range(MAX_RATE_LIMIT_ATTEMPTS):
-            try:
-                deal_id = api.create(token, properties)
-                if not complete_claim(sb, lead, deal_id):
-                    # The lease may have expired. A later claim will search
-                    # by the stable external ID and adopt this deal.
-                    return "retry"
-                return "created"
-            except HubSpotAPIError as exc:
-                if exc.status_code == 429 and attempt < MAX_RATE_LIMIT_ATTEMPTS - 1:
-                    sleep(exc.retry_after if exc.retry_after is not None else 2 ** attempt)
-                    continue
-                if exc.status_code in (400, 401, 403, 404):
-                    fail_claim(sb, lead, str(exc), permanent=True)
-                    return "failed"
-                if exc.status_code >= 500:
-                    # A 5xx response may be returned after HubSpot accepted
-                    # the create. Search before allowing a future retry.
-                    try:
-                        recovered_id = _find_existing(api, token, external_id)
-                    except Exception:
-                        recovered_id = None
-                    if recovered_id and complete_claim(sb, lead, recovered_id):
-                        return "recovered"
-                    fail_claim(sb, lead, str(exc), permanent=False)
-                    return "retry"
-                fail_claim(sb, lead, str(exc), permanent=False)
-                return "retry"
-            except httpx.RequestError as exc:
-                # A timeout is an unknown outcome, not proof that creation
-                # failed. Search by the stable property; do not create again.
-                try:
-                    recovered_id = _find_existing(api, token, external_id)
-                except DuplicateDealError as duplicate:
-                    fail_claim(sb, lead, str(duplicate), permanent=True)
-                    return "failed"
-                except Exception:
-                    recovered_id = None
-                if recovered_id and complete_claim(sb, lead, recovered_id):
-                    return "recovered"
+        try:
+            deal_id = api.create(token, properties)
+            return "created" if complete_claim(sb, lead, deal_id) else "retry"
+        except HubSpotAPIError as exc:
+            if exc.status_code == 429:
+                # A 429 is an explicit rejection. Release the claim and schedule
+                # another run; never sleep while holding a finite lease.
+                retry_seconds = (
+                    max(1, math.ceil(exc.retry_after))
+                    if exc.retry_after is not None
+                    else min(3600, 2 ** max(0, int(lead.get("retry_count") or 0)))
+                )
                 fail_claim(
                     sb,
                     lead,
-                    f"HubSpot create outcome is uncertain ({type(exc).__name__}); scheduled safe retry",
+                    str(exc),
                     permanent=False,
+                    retry_seconds=retry_seconds,
                 )
                 return "retry"
-            except Exception as exc:
-                # Includes malformed success responses. Search before retry.
+            if exc.status_code in (400, 401, 403, 404):
+                fail_claim(sb, lead, str(exc), permanent=True)
+                return "failed"
+            if exc.status_code >= 500:
+                # A server error may follow an accepted create. Search before
+                # scheduling another attempt.
                 try:
                     recovered_id = _find_existing(api, token, external_id)
                 except DuplicateDealError as duplicate:
@@ -330,11 +319,41 @@ def process_claimed_lead(
                     recovered_id = None
                 if recovered_id and complete_claim(sb, lead, recovered_id):
                     return "recovered"
-                fail_claim(sb, lead, f"{type(exc).__name__}: {exc}", permanent=False)
+                fail_claim(sb, lead, str(exc), permanent=False)
                 return "retry"
-
-        fail_claim(sb, lead, "HubSpot rate limit persisted after bounded retries", permanent=False)
-        return "retry"
+            fail_claim(sb, lead, str(exc), permanent=False)
+            return "retry"
+        except httpx.RequestError as exc:
+            # A timeout is an unknown outcome, not proof that creation failed.
+            try:
+                recovered_id = _find_existing(api, token, external_id)
+            except DuplicateDealError as duplicate:
+                fail_claim(sb, lead, str(duplicate), permanent=True)
+                return "failed"
+            except Exception:
+                recovered_id = None
+            if recovered_id and complete_claim(sb, lead, recovered_id):
+                return "recovered"
+            fail_claim(
+                sb,
+                lead,
+                f"HubSpot create outcome is uncertain ({type(exc).__name__}); scheduled safe retry",
+                permanent=False,
+            )
+            return "retry"
+        except Exception as exc:
+            # Includes malformed success responses. Search before retry.
+            try:
+                recovered_id = _find_existing(api, token, external_id)
+            except DuplicateDealError as duplicate:
+                fail_claim(sb, lead, str(duplicate), permanent=True)
+                return "failed"
+            except Exception:
+                recovered_id = None
+            if recovered_id and complete_claim(sb, lead, recovered_id):
+                return "recovered"
+            fail_claim(sb, lead, f"{type(exc).__name__}: {exc}", permanent=False)
+            return "retry"
     except DuplicateDealError as exc:
         fail_claim(sb, lead, str(exc), permanent=True)
         return "failed"
@@ -347,7 +366,6 @@ def process_claimed_lead(
     except Exception as exc:
         fail_claim(sb, lead, f"{type(exc).__name__}: {exc}", permanent=False)
         return "retry"
-
 
 def fetch_active_campaign_ids(sb: Any) -> set[str]:
     active: set[str] = set()
@@ -427,15 +445,23 @@ def run_worker(
     limit: int = DEFAULT_LIMIT,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> dict[str, int]:
-    leads = claim_batch(sb, limit, lease_seconds)
     summary = {
-        "claimed": len(leads),
+        "claimed": 0,
         "created": 0,
         "recovered_existing": 0,
         "retry": 0,
         "failed": 0,
     }
-    for lead in leads:
+    # Claim only when ready to process. This prevents later rows in a batch
+    # expiring while an earlier row is waiting on HubSpot network calls.
+    for _ in range(limit):
+        leads = claim_batch(sb, 1, lease_seconds)
+        if not leads:
+            break
+        if len(leads) != 1:
+            raise RuntimeError("Single-lead claim RPC returned more than one row")
+        lead = leads[0]
+        summary["claimed"] += 1
         outcome = process_claimed_lead(sb, lead, token_provider, api)
         if outcome == "created":
             summary["created"] += 1
