@@ -26,7 +26,7 @@ from stage_cd_ingest.hubspot_oauth import HubSpotTokenProvider, TokenRefreshErro
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LIMIT = 300
+DEFAULT_LIMIT = 25
 MAX_LIMIT = 300
 DEFAULT_LEASE_SECONDS = 300
 HUBSPOT_API_BASE = "https://api.hubapi.com/crm/2026-09/objects/deals"
