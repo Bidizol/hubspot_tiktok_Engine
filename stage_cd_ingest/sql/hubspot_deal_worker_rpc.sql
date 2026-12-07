@@ -42,6 +42,7 @@ BEGIN
          WHERE l.deleted_at IS NULL
            AND lower(trim(COALESCE(c.status, ''))) = 'active'
            AND c.deleted_at IS NULL
+           AND (c.expire_date IS NULL OR c.expire_date > now())
            AND (
                 (
                     l.deal_status IN ('pending', 'retry')
