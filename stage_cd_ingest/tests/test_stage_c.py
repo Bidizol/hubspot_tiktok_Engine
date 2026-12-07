@@ -9,6 +9,7 @@ from pathlib import Path
 from stage_cd_ingest.migrate_stage_c import migrate
 from stage_cd_ingest.stage_c import (
     comment_external_id,
+    matching_keywords,
     process_campaign,
     require_schema,
     select_campaigns,
@@ -206,6 +207,21 @@ class StageCTest(unittest.TestCase):
                 process_campaign(conn, self.campaign_row(), self.content)
         finally:
             conn.close()
+
+    def test_keyword_matching_uses_whole_word_and_phrase_boundaries(self):
+        found = matching_keywords(
+            "Show me somehow. HOW much does it cost? I want to buy now!",
+            ["how", "buy now"],
+        )
+        self.assertEqual(found, ["how", "buy now"])
+
+    def test_phrase_matching_accepts_newline_whitespace(self):
+        found = matching_keywords("I want to BUY\\nNOW please", ["buy now"])
+        self.assertEqual(found, ["buy now"])
+
+    def test_keyword_does_not_match_inside_larger_words(self):
+        found = matching_keywords("show me somehow", ["how"])
+        self.assertEqual(found, [])
 
     def test_external_identity_matches_existing_campaign_user_text_constraint(self):
         comment = {
