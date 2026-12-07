@@ -7,7 +7,7 @@ HubSpot OAuth endpoint. Tokens are never logged.
 from __future__ import annotations
 
 import hashlib
-import json
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -56,7 +56,7 @@ def decrypt_token_blob(value: Any, encryption_key: str) -> str:
 def encrypt_token_blob(token: str, encryption_key: str) -> dict[str, str]:
     if not token:
         raise ValueError("Refusing to encrypt an empty HubSpot token")
-    iv = __import__("secrets").token_bytes(12)
+    iv = secrets.token_bytes(12)
     encrypted = AESGCM(_key_bytes(encryption_key)).encrypt(
         iv, token.encode("utf-8"), None
     )
@@ -162,6 +162,12 @@ class HubSpotTokenProvider:
         account = rows[0]
         version = int(account.get("current_token_version") or 0)
         try:
+            key_version = account.get("encryption_key_version")
+            if key_version is not None and int(key_version) != 1:
+                raise TokenRefreshError(
+                    f"Unsupported HubSpot token encryption key version for portal {portal_id}",
+                    permanent=True,
+                )
             refresh = decrypt_token_blob(account.get("refresh_token"), self.encryption_key)
             response = self.http.post(
                 OAUTH_TOKEN_URL,
