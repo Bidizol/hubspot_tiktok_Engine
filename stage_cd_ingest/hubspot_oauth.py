@@ -112,9 +112,21 @@ class HubSpotTokenProvider:
             return cached[0]
 
         row = self._load_account(portal_id)
+        key_version = row.get("encryption_key_version")
+        if key_version is not None and int(key_version) != 1:
+            raise TokenRefreshError(
+                f"Unsupported HubSpot token encryption key version for portal {portal_id}",
+                permanent=True,
+            )
         expiry = _parse_expiry(row.get("expires_at"))
         if expiry and expiry > now + timedelta(seconds=TOKEN_EXPIRY_SKEW_SECONDS):
-            access = decrypt_token_blob(row.get("access_token"), self.encryption_key)
+            try:
+                access = decrypt_token_blob(row.get("access_token"), self.encryption_key)
+            except ValueError as exc:
+                raise TokenRefreshError(
+                    f"Stored HubSpot access token cannot be decrypted for portal {portal_id}",
+                    permanent=True,
+                ) from exc
             self._cache[portal_id] = (access, expiry)
             return access
 
@@ -168,7 +180,13 @@ class HubSpotTokenProvider:
                     f"Unsupported HubSpot token encryption key version for portal {portal_id}",
                     permanent=True,
                 )
-            refresh = decrypt_token_blob(account.get("refresh_token"), self.encryption_key)
+            try:
+                refresh = decrypt_token_blob(account.get("refresh_token"), self.encryption_key)
+            except ValueError as exc:
+                raise TokenRefreshError(
+                    f"Stored HubSpot refresh token cannot be decrypted for portal {portal_id}",
+                    permanent=True,
+                ) from exc
             response = self.http.post(
                 OAUTH_TOKEN_URL,
                 data={
