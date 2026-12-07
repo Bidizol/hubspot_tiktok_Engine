@@ -31,6 +31,7 @@ MAX_LIMIT = 300
 DEFAULT_LEASE_SECONDS = 300
 HUBSPOT_API_BASE = "https://api.hubapi.com/crm/2026-09/objects/deals"
 HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS = 0.11
+HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS = 0.22
 MAX_RATE_LIMIT_ATTEMPTS = 3
 
 
@@ -127,17 +128,22 @@ class HubSpotDealsAPI:
         if self._owns_http:
             self.http.close()
 
-    def _pace(self) -> None:
+    def _pace(self, minimum_interval: float) -> None:
         now = self.monotonic()
         if self._last_request_at is not None:
-            remaining = HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS - (now - self._last_request_at)
+            remaining = minimum_interval - (now - self._last_request_at)
             if remaining > 0:
                 self.sleep(remaining)
                 now = self.monotonic()
         self._last_request_at = now
 
     def _post(self, url: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
-        self._pace()
+        interval = (
+            HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS
+            if url.rstrip("/").endswith("/search")
+            else HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS
+        )
+        self._pace(interval)
         response = self.http.post(
             url,
             headers={
@@ -274,7 +280,7 @@ def process_claimed_lead(
                 return "created"
             except HubSpotAPIError as exc:
                 if exc.status_code == 429 and attempt < MAX_RATE_LIMIT_ATTEMPTS - 1:
-                    sleep(min(30.0, exc.retry_after) if exc.retry_after is not None else 2 ** attempt)
+                    sleep(exc.retry_after if exc.retry_after is not None else 2 ** attempt)
                     continue
                 if exc.status_code in (400, 401, 403, 404):
                     fail_claim(sb, lead, str(exc), permanent=True)
