@@ -395,7 +395,7 @@ def preview_queue(sb: Any) -> dict[str, int]:
                     eligible += 1
             elif status == "processing":
                 lease_until = _parse_timestamp(row.get("lease_expires_at"))
-                if lease_until is not None and lease_until <= now:
+                if lease_until is None or lease_until <= now:
                     eligible += 1
         if len(rows) < 500:
             break
