@@ -16,9 +16,18 @@ For each eligible campaign:
 - Stage B JSON at Content/<portal_id>/<campaign_name>.json
 - JSON _campaign identity must match the SQLite campaign ID, portal ID and name.
 
-All configured comma/newline-separated keywords are matched case-insensitively.
+All configured comma/newline-separated keywords are matched case-insensitively
+using whole-word or whole-phrase boundaries. A keyword such as `how` does
+not match inside `show` or `somehow`. Whitespace inside a configured phrase
+may span spaces, tabs, or newlines.
+
 A comment matching more than one keyword creates one lead row containing all
 matched keywords.
+
+The campaign field `new_leads_count` is the cumulative number of unique local
+lead rows for that campaign. The Stage C run output field `new_local_leads`
+is the number inserted during that specific run; it becomes zero on an
+idempotent rerun.
 
 ## Safe test on Raspberry Pi
 
