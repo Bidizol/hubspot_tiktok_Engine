@@ -104,10 +104,10 @@ def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
     video_url = str(lead.get("campaign_url") or "")
     description = (
         f"Campaign: {campaign_name}\n"
-        f"User: {username}\n"
-        f"Keyword: {lead.get('matched_keyword') or ''}\n"
-        f"Comment: {lead.get('comment_text') or ''}\n"
         f"Video: {video_url}\n"
+        f"User: {username}\n"
+        f"Keywords: {lead.get('matched_keyword') or ''}\n"
+        f"User Comment: {lead.get('comment_text') or ''}\n"
         f"Reply back: ↗ {profile_url}"
     )
     return {
