@@ -14,6 +14,7 @@ from stage_cd_ingest.hubspot_deal_worker import (
     HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS,
     build_deal_properties,
     process_claimed_lead,
+    run_worker,
 )
 from stage_cd_ingest.hubspot_oauth import (
     HubSpotTokenProvider,
@@ -211,6 +212,18 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(result, "retry")
         self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 1)
 
+    def test_search_429_schedules_retry_before_any_create(self):
+        class SearchRateLimitedAPI(FakeDealsAPI):
+            def find_by_external_id(self, token, external_id):
+                self.search_calls += 1
+                raise HubSpotAPIError(429, "search rate limited", retry_after=47.2)
+
+        api = SearchRateLimitedAPI()
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "retry")
+        self.assertEqual(api.create_calls, 0)
+        self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 48)
+
     def test_http_date_retry_after_is_parsed(self):
         from stage_cd_ingest.hubspot_deal_worker import _response_error
         retry_at = datetime.now(timezone.utc) + timedelta(seconds=90)
@@ -240,6 +253,31 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(api.search_calls, 0)
         self.assertEqual(api.create_calls, 0)
         self.assertTrue(self.sb.calls[-1][1]["p_permanent"])
+
+
+class SequentialClaimTests(unittest.TestCase):
+    def test_worker_claims_one_lead_only_when_ready_for_each_lead(self):
+        class QueueSupabase:
+            def __init__(self):
+                self.pending = [
+                    {**TEST_LEAD, "lead_id": "lead-1", "claim_token": "claim-1"},
+                    {**TEST_LEAD, "lead_id": "lead-2", "claim_token": "claim-2"},
+                ]
+                self.claim_sizes = []
+
+            def rpc(self, name, args):
+                if name == "claim_comment_leads":
+                    self.claim_sizes.append(args["p_limit"])
+                    row = self.pending.pop(0) if self.pending else None
+                    return FakeRPC([row] if row else [])
+                return FakeRPC(True)
+
+        sb = QueueSupabase()
+        api = FakeDealsAPI(searches=[[], []])
+        result = run_worker(sb, FakeTokenProvider(), api, limit=2, lease_seconds=300)
+        self.assertEqual(sb.claim_sizes, [1, 1])
+        self.assertEqual(result["claimed"], 2)
+        self.assertEqual(result["created"], 2)
 
 
 class FakeTableQuery:
