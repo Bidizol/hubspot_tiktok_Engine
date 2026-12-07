@@ -216,7 +216,7 @@ class StageCTest(unittest.TestCase):
         self.assertEqual(found, ["how", "buy now"])
 
     def test_phrase_matching_accepts_newline_whitespace(self):
-        found = matching_keywords("I want to BUY\\nNOW please", ["buy now"])
+        found = matching_keywords("I want to BUY\nNOW please", ["buy now"])
         self.assertEqual(found, ["buy now"])
 
     def test_keyword_does_not_match_inside_larger_words(self):
