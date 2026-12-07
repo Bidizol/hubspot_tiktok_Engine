@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
 import httpx
 
@@ -195,23 +196,33 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
         self.assertFalse(self.sb.calls[-1][1]["p_permanent"])
 
-    def test_429_retry_after_is_respected_without_30_second_cap(self):
-        class RateLimitedOnceAPI(FakeDealsAPI):
-            def create(self, token, properties):
-                self.create_calls += 1
-                self.last_properties = properties
-                if self.create_calls == 1:
-                    raise HubSpotAPIError(429, "rate limited", retry_after=47.0)
-                return "created-after-rate-limit"
+    def test_429_schedules_retry_without_sleeping_or_replaying_create(self):
+        api = FakeDealsAPI(searches=[[]], create_error=HubSpotAPIError(429, "rate limited", retry_after=47.2))
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "retry")
+        self.assertEqual(api.create_calls, 1)
+        self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
+        self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 48)
+        self.assertFalse(self.sb.calls[-1][1]["p_permanent"])
 
-        api = RateLimitedOnceAPI(searches=[[]])
-        delays = []
-        result = process_claimed_lead(
-            self.sb, TEST_LEAD, self.tokens, api, sleep=delays.append
+    def test_429_without_retry_after_uses_bounded_backoff(self):
+        api = FakeDealsAPI(searches=[[]], create_error=HubSpotAPIError(429, "rate limited"))
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "retry")
+        self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 1)
+
+    def test_http_date_retry_after_is_parsed(self):
+        from stage_cd_ingest.hubspot_deal_worker import _response_error
+        retry_at = datetime.now(timezone.utc) + timedelta(seconds=90)
+        response = httpx.Response(
+            429,
+            headers={"Retry-After": format_datetime(retry_at, usegmt=True)},
+            request=httpx.Request("POST", "https://api.hubapi.com/test"),
         )
-        self.assertEqual(result, "created")
-        self.assertEqual(delays, [47.0])
-        self.assertEqual(api.create_calls, 2)
+        error = _response_error(response)
+        self.assertIsNotNone(error.retry_after)
+        self.assertGreaterEqual(error.retry_after, 88)
+        self.assertLessEqual(error.retry_after, 90)
 
     def test_multiple_matching_deals_are_failed_for_manual_review(self):
         api = FakeDealsAPI(searches=[[{"id": "deal-1"}, {"id": "deal-2"}]])
