@@ -34,7 +34,6 @@ DEFAULT_LEASE_SECONDS = 300
 HUBSPOT_API_BASE = "https://api.hubapi.com/crm/2026-09/objects/deals"
 HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS = 0.11
 HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS = 0.22
-MAX_RATE_LIMIT_ATTEMPTS = 3
 
 
 class HubSpotAPIError(RuntimeError):
@@ -361,8 +360,20 @@ def process_claimed_lead(
         fail_claim(sb, lead, str(exc), permanent=exc.permanent)
         return "failed" if exc.permanent else "retry"
     except HubSpotAPIError as exc:
-        fail_claim(sb, lead, str(exc), permanent=exc.status_code in (400, 401, 403, 404))
-        return "failed" if exc.status_code in (400, 401, 403, 404) else "retry"
+        permanent = exc.status_code in (400, 401, 403, 404)
+        if exc.status_code == 429:
+            retry_seconds = (
+                max(1, math.ceil(exc.retry_after))
+                if exc.retry_after is not None
+                else min(3600, 2 ** max(0, int(lead.get("retry_count") or 0)))
+            )
+            fail_claim(
+                sb, lead, str(exc), permanent=False,
+                retry_seconds=retry_seconds,
+            )
+            return "retry"
+        fail_claim(sb, lead, str(exc), permanent=permanent)
+        return "failed" if permanent else "retry"
     except Exception as exc:
         fail_claim(sb, lead, f"{type(exc).__name__}: {exc}", permanent=False)
         return "retry"
