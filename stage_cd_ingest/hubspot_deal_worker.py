@@ -83,6 +83,11 @@ def normalize_tiktok_username(value: Any) -> str:
 
 def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
     username = normalize_tiktok_username(lead.get("tiktok_username"))
+    external_id = str(lead.get("external_id") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}", external_id):
+        raise ValueError("Lead external_id is missing or invalid")
+    if not str(lead.get("comment_text") or "").strip():
+        raise ValueError("Lead comment text is empty")
     profile_url = f"https://www.tiktok.com/@{quote(username, safe='._')}"
     campaign_name = str(lead.get("campaign_name") or "")
     video_url = str(lead.get("campaign_url") or "")
