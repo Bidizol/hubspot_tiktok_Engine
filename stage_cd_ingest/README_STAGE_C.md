@@ -101,6 +101,54 @@ This preserves compatibility with existing Supabase data and avoids silently
 removing or weakening a live uniqueness constraint. Identical comments by the
 same username in the same campaign remain one lead under the existing schema.
 
+## Separate Supabase lead synchronization
+
+`sync_leads_to_supabase.py` is a separate process. It does not run from
+Stage C and is not wired into the pipeline or cron.
+
+Safety and behavior:
+
+- Preview is the default. It reads the active campaign IDs from Supabase and
+  counts eligible local pending leads, but does not insert or update records.
+- Only leads whose local campaign is active, not deleted or removed, and whose
+  Supabase campaign is currently active and not deleted are eligible.
+- Writes are grouped by campaign and sent in batches of at most 100.
+- The remote upsert targets `(campaign_id, external_id)` and ignores conflicts.
+  It does not update existing remote rows or their `deal_status`,
+  `hubspot_deal_id`, or `processed_at`.
+- After each batch, the script reads the remote rows back. SQLite is marked
+  `synced` only for rows whose remote ID was verified.
+- Failed or unverified rows remain pending, record an error, and receive a
+  bounded retry time. No API credentials are printed.
+- The script uses the same global `pipeline.lock` when applying, unless the
+  caller explicitly sets `PIPELINE_LOCK_HELD=1` because it already owns it.
+
+Run the tests from the repository root:
+
+```bash
+venv/bin/python3 -m unittest stage_cd_ingest.tests.test_sync_leads_to_supabase -v
+```
+
+Preview against a copied SQLite database:
+
+```bash
+cd /home/pi/hubspot_tiktok
+venv/bin/python3 stage_cd_ingest/sync_leads_to_supabase.py \
+  --db /tmp/tiktok_metrics_stage_c_test.db
+```
+
+Only after reviewing the preview, explicitly apply against that test copy:
+
+```bash
+venv/bin/python3 stage_cd_ingest/sync_leads_to_supabase.py \
+  --db /tmp/tiktok_metrics_stage_c_test.db --apply
+```
+
+Do not run `--apply` against the production SQLite database until the isolated
+test has passed and production synchronization is explicitly authorized. The
+Supabase target is controlled by `SUPABASE_URL` and `SUPABASE_KEY`; verify
+that these point to a dedicated test project before applying the test.
+
 ## Not yet integrated
 
 Do not add Stage C to run_pipeline.sh, change cron, synchronize leads to
