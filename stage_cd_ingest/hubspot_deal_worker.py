@@ -419,6 +419,13 @@ def run_worker(
 
 
 def load_configuration() -> dict[str, str]:
+    configured_env = os.getenv("HUBSPOT_ENV_FILE")
+    if configured_env:
+        load_dotenv(Path(configured_env).expanduser(), override=False)
+    else:
+        legacy_env = ROOT / "stage_cd_ingest" / "tiktok-backend-fresh" / ".env.local"
+        if legacy_env.is_file():
+            load_dotenv(legacy_env, override=False)
     load_dotenv(ROOT / ".env", override=False)
     load_dotenv(override=False)
     values = {
