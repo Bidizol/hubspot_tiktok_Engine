@@ -54,23 +54,17 @@ def parse_keywords(raw: str | None) -> list[str]:
 
 
 def comment_external_id(campaign_id: str, comment: dict[str, Any]) -> str:
-    """Use TikTok's stable comment ID; fall back only for malformed legacy data."""
-    comment_id = str(comment.get("comment_id") or "").strip()
-    if comment_id:
-        return comment_id
-    fallback = "|".join(
-        (
-            str(comment.get("user_id") or ""),
-            str(comment.get("username") or ""),
-            str(comment.get("text") or ""),
-            str(comment.get("created_at_epoch") or ""),
-        )
-    )
-    if not fallback.strip("|"):
-        raise ValueError("Comment has neither comment_id nor usable fallback identity")
-    return "fallback:" + hashlib.sha256(
-        f"{campaign_id}:{fallback}".encode("utf-8")
-    ).hexdigest()
+    """Preserve the existing Supabase uniqueness rule for campaign/user/text."""
+    username = str(comment.get("username") or "").strip()
+    text = str(comment.get("text") or "").strip()
+    if not username or not text:
+        raise ValueError("Comment is missing username or text required for stable lead identity")
+    # The existing Supabase unique_comment_per_campaign index is
+    # (campaign_id, tiktok_username, comment_text). Matching this hash to that
+    # key avoids conflicts with existing records during the migration period.
+    return hashlib.sha256(
+        f"{campaign_id}:{username}:{text}".encode("utf-8")
+    ).hexdigest()[:32]
 
 
 def matching_keywords(text: str, keywords: list[str]) -> list[str]:
