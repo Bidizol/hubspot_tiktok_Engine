@@ -119,7 +119,7 @@ class HubSpotRequestPacingTests(unittest.TestCase):
 
 
 class DealPayloadTests(unittest.TestCase):
-    def test_preserves_old_title_and_description_and_appends_reply_link(self):
+    def test_builds_requested_description_order_and_labels(self):
         properties = build_deal_properties(TEST_LEAD)
         self.assertEqual(properties["dealname"], "TikTok Lead: (@frostbite0degree)")
         self.assertEqual(properties["pipeline"], "default")
@@ -128,10 +128,10 @@ class DealPayloadTests(unittest.TestCase):
         self.assertEqual(
             properties["description"],
             "Campaign: Colorless Nike\n"
-            "User: frostbite0degree\n"
-            "Keyword: buy\n"
-            "Comment: I want to buy this\n"
             "Video: https://www.tiktok.com/@brand/video/123\n"
+            "User: frostbite0degree\n"
+            "Keywords: buy\n"
+            "User Comment: I want to buy this\n"
             "Reply back: ↗ https://www.tiktok.com/@frostbite0degree",
         )
         self.assertEqual(properties["tiktok_lead_external_id"], "a" * 32)
