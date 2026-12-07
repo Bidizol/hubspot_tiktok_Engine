@@ -297,6 +297,9 @@ def process_claimed_lead(
                 # failed. Search by the stable property; do not create again.
                 try:
                     recovered_id = _find_existing(api, token, external_id)
+                except DuplicateDealError as duplicate:
+                    fail_claim(sb, lead, str(duplicate), permanent=True)
+                    return "failed"
                 except Exception:
                     recovered_id = None
                 if recovered_id and complete_claim(sb, lead, recovered_id):
@@ -312,6 +315,9 @@ def process_claimed_lead(
                 # Includes malformed success responses. Search before retry.
                 try:
                     recovered_id = _find_existing(api, token, external_id)
+                except DuplicateDealError as duplicate:
+                    fail_claim(sb, lead, str(duplicate), permanent=True)
+                    return "failed"
                 except Exception:
                     recovered_id = None
                 if recovered_id and complete_claim(sb, lead, recovered_id):
