@@ -119,6 +119,7 @@ BEGIN
      WHERE id = p_lead_id
        AND deal_status = 'processing'
        AND claim_token = p_claim_token
+       AND lease_expires_at > now()
        AND deleted_at IS NULL;
 
     GET DIAGNOSTICS affected = ROW_COUNT;
@@ -144,8 +145,8 @@ DECLARE
 BEGIN
     safe_error := left(COALESCE(NULLIF(btrim(p_error), ''), 'Unspecified worker error'), 1000);
 
-    IF p_retry_seconds IS NULL OR p_retry_seconds < 1 OR p_retry_seconds > 86400 THEN
-        RAISE EXCEPTION 'p_retry_seconds must be between 1 and 86400';
+    IF p_retry_seconds IS NULL OR p_retry_seconds < 1 OR p_retry_seconds > 2592000 THEN
+        RAISE EXCEPTION 'p_retry_seconds must be between 1 and 2592000';
     END IF;
 
     UPDATE public.comment_leads
@@ -163,17 +164,18 @@ BEGIN
      WHERE id = p_lead_id
        AND deal_status = 'processing'
        AND claim_token = p_claim_token
+       AND lease_expires_at > now()
        AND deleted_at IS NULL;
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
 END;
-$$;
+$;
 
 -- Acquire a per-portal token refresh lease. An abandoned lease can be reclaimed.
 CREATE OR REPLACE FUNCTION public.claim_hubspot_token_refresh(
     p_portal_id text,
-    p_lease_seconds integer DEFAULT 60
+    p_lease_seconds integer DEFAULT 120
 )
 RETURNS TABLE (
     current_token_version integer,
@@ -188,8 +190,8 @@ SECURITY INVOKER
 SET search_path = ''
 AS $$
 BEGIN
-    IF p_lease_seconds IS NULL OR p_lease_seconds < 30 OR p_lease_seconds > 300 THEN
-        RAISE EXCEPTION 'p_lease_seconds must be between 30 and 300';
+    IF p_lease_seconds IS NULL OR p_lease_seconds < 60 OR p_lease_seconds > 600 THEN
+        RAISE EXCEPTION 'p_lease_seconds must be between 60 and 600';
     END IF;
 
     RETURN QUERY
@@ -211,6 +213,7 @@ CREATE OR REPLACE FUNCTION public.save_hubspot_refreshed_tokens(
     p_portal_id text,
     p_expected_token_version integer,
     p_expected_refresh_started_at timestamptz,
+    p_lease_seconds integer,
     p_access_token jsonb,
     p_refresh_token jsonb,
     p_expires_at timestamptz
@@ -226,6 +229,9 @@ BEGIN
     IF p_access_token IS NULL OR p_expires_at IS NULL THEN
         RAISE EXCEPTION 'access token and expiry are required';
     END IF;
+    IF p_lease_seconds IS NULL OR p_lease_seconds < 60 OR p_lease_seconds > 600 THEN
+        RAISE EXCEPTION 'p_lease_seconds must be between 60 and 600';
+    END IF;
 
     UPDATE public.hubspot_accounts
        SET access_token = p_access_token,
@@ -238,7 +244,8 @@ BEGIN
      WHERE portal_id = p_portal_id
        AND token_version = p_expected_token_version
        AND is_refreshing = true
-       AND refresh_started_at = p_expected_refresh_started_at;
+       AND refresh_started_at = p_expected_refresh_started_at
+       AND refresh_started_at > now() - make_interval(secs => p_lease_seconds);
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
@@ -248,23 +255,29 @@ $$;
 CREATE OR REPLACE FUNCTION public.release_hubspot_token_refresh(
     p_portal_id text,
     p_expected_token_version integer,
-    p_expected_refresh_started_at timestamptz
+    p_expected_refresh_started_at timestamptz,
+    p_lease_seconds integer
 )
 RETURNS boolean
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = ''
-AS $$
+AS $
 DECLARE
     affected integer;
 BEGIN
+    IF p_lease_seconds IS NULL OR p_lease_seconds < 60 OR p_lease_seconds > 600 THEN
+        RAISE EXCEPTION 'p_lease_seconds must be between 60 and 600';
+    END IF;
+
     UPDATE public.hubspot_accounts
        SET is_refreshing = false,
            refresh_started_at = NULL
      WHERE portal_id = p_portal_id
        AND token_version = p_expected_token_version
        AND is_refreshing = true
-       AND refresh_started_at = p_expected_refresh_started_at;
+       AND refresh_started_at = p_expected_refresh_started_at
+       AND refresh_started_at > now() - make_interval(secs => p_lease_seconds);
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
@@ -275,12 +288,12 @@ REVOKE EXECUTE ON FUNCTION public.claim_comment_leads(integer, integer) FROM PUB
 REVOKE EXECUTE ON FUNCTION public.complete_comment_lead(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.fail_comment_lead(uuid, uuid, text, integer, boolean) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.claim_hubspot_token_refresh(text, integer) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, jsonb, jsonb, timestamptz) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, integer, jsonb, jsonb, timestamptz) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz, integer) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.claim_comment_leads(integer, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_comment_lead(uuid, uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fail_comment_lead(uuid, uuid, text, integer, boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_hubspot_token_refresh(text, integer) TO service_role;
-GRANT EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, jsonb, jsonb, timestamptz) TO service_role;
-GRANT EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz) TO service_role;
+GRANT EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, integer, jsonb, jsonb, timestamptz) TO service_role;
+GRANT EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz, integer) TO service_role;
