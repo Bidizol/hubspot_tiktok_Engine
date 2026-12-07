@@ -251,6 +251,8 @@ def process_claimed_lead(
     lead: dict[str, Any],
     token_provider: HubSpotTokenProvider,
     api: HubSpotDealsAPI,
+    *,
+    sleep=time.sleep,
 ) -> str:
     """Return created, recovered, retry, or failed. Never blindly replay an uncertain create."""
     portal_id = str(lead["portal_id"])
