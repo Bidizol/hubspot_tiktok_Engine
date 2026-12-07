@@ -277,7 +277,10 @@ def process_campaign(
                     external_id,
                     str(comment.get("comment_id") or "") or None,
                     campaign["portal_id"],
-                    str(comment.get("username") or ""),
+                    (
+                        str(comment.get("username") or "").strip()
+                        or f"unknown:{str(comment.get('user_id') or 'user')}"
+                    ),
                     comment["text"].strip(),
                     ", ".join(found),
                     now,
