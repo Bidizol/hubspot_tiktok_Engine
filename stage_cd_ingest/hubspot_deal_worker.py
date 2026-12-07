@@ -434,7 +434,7 @@ def run_worker(
     return summary
 
 
-def load_configuration() -> dict[str, str]:
+def load_configuration(*, require_hubspot: bool) -> dict[str, str]:
     configured_env = os.getenv("HUBSPOT_ENV_FILE")
     if configured_env:
         load_dotenv(Path(configured_env).expanduser(), override=False)
@@ -444,13 +444,17 @@ def load_configuration() -> dict[str, str]:
             load_dotenv(legacy_env, override=False)
     load_dotenv(ROOT / ".env", override=False)
     load_dotenv(override=False)
+
     values = {
         "supabase_url": os.getenv("SUPABASE_URL", ""),
         "supabase_key": os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY", ""),
-        "hubspot_client_id": os.getenv("HUBSPOT_CLIENT_ID", ""),
-        "hubspot_client_secret": os.getenv("HUBSPOT_CLIENT_SECRET", ""),
-        "encryption_key": os.getenv("ENCRYPTION_KEY", ""),
     }
+    if require_hubspot:
+        values.update({
+            "hubspot_client_id": os.getenv("HUBSPOT_CLIENT_ID", ""),
+            "hubspot_client_secret": os.getenv("HUBSPOT_CLIENT_SECRET", ""),
+            "encryption_key": os.getenv("ENCRYPTION_KEY", ""),
+        })
     missing = [key for key, value in values.items() if not value]
     if missing:
         raise RuntimeError("Missing required environment configuration: " + ", ".join(missing))
@@ -471,7 +475,7 @@ def main() -> int:
         parser.error("--lease-seconds must be between 60 and 1800")
 
     try:
-        cfg = load_configuration()
+        cfg = load_configuration(require_hubspot=args.apply)
         sb = create_client(cfg["supabase_url"], cfg["supabase_key"])
         if not args.apply:
             print(json.dumps({"mode": "preview", **preview_queue(sb)}, sort_keys=True))
