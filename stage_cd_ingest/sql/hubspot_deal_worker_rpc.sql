@@ -170,7 +170,7 @@ BEGIN
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
 END;
-$;
+$$;
 
 -- Acquire a per-portal token refresh lease. An abandoned lease can be reclaimed.
 CREATE OR REPLACE FUNCTION public.claim_hubspot_token_refresh(
@@ -262,7 +262,7 @@ RETURNS boolean
 LANGUAGE plpgsql
 SECURITY INVOKER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
     affected integer;
 BEGIN
