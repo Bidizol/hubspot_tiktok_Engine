@@ -50,8 +50,10 @@ BEGIN
                 OR
                 (
                     l.deal_status = 'processing'
-                    AND l.lease_expires_at IS NOT NULL
-                    AND l.lease_expires_at <= now()
+                    AND (
+                        l.lease_expires_at IS NULL
+                        OR l.lease_expires_at <= now()
+                    )
                 )
            )
          ORDER BY l.created_at, l.id
