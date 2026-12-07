@@ -81,6 +81,8 @@ class FakeQuery:
                             "processed_at": None,
                         })
                 return FakeResponse([])
+            if self.external_ids is not None and self.client.hide_verification:
+                return FakeResponse([])
             data = [
                 row for row in self.client.leads
                 if all(row.get(k) == v for k, v in self.filters.items())
@@ -95,6 +97,7 @@ class FakeSupabase:
         self.campaigns = [{"id": "campaign-1", "status": "active", "deleted_at": None}]
         self.leads = []
         self.fail_upsert = False
+        self.hide_verification = False
         self.last_upsert_options = None
 
     def table(self, name):
@@ -209,6 +212,21 @@ class LeadSyncTest(unittest.TestCase):
             self.assertEqual(result["eligible_local_leads"], 0)
             self.assertEqual(sb.leads, [])
             self.assertEqual(self.local_row()["sync_status"], "pending")
+        finally:
+            conn.close()
+
+    def test_unverified_remote_row_remains_pending(self):
+        sb = FakeSupabase()
+        sb.hide_verification = True
+        conn = self.connect()
+        try:
+            result = run_sync(conn, sb, apply=True)
+            local = self.local_row()
+            self.assertEqual(result["verified_synced"], 0)
+            self.assertEqual(local["sync_status"], "pending")
+            self.assertIsNone(local["supabase_lead_id"])
+            self.assertEqual(local["sync_attempts"], 1)
+            self.assertIn("verification", local["last_error"])
         finally:
             conn.close()
 
