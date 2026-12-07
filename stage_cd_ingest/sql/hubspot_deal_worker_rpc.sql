@@ -178,7 +178,8 @@ RETURNS TABLE (
     access_token jsonb,
     refresh_token jsonb,
     expires_at timestamptz,
-    encryption_key_version integer
+    encryption_key_version integer,
+    refresh_lease_started_at timestamptz
 )
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -200,13 +201,14 @@ BEGIN
             OR h.refresh_started_at <= now() - make_interval(secs => p_lease_seconds)
        )
     RETURNING h.token_version, h.access_token, h.refresh_token,
-              h.expires_at, h.encryption_key_version;
+              h.expires_at, h.encryption_key_version, h.refresh_started_at;
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.save_hubspot_refreshed_tokens(
     p_portal_id text,
     p_expected_token_version integer,
+    p_expected_refresh_started_at timestamptz,
     p_access_token jsonb,
     p_refresh_token jsonb,
     p_expires_at timestamptz
@@ -233,7 +235,8 @@ BEGIN
            updated_at = now()
      WHERE portal_id = p_portal_id
        AND token_version = p_expected_token_version
-       AND is_refreshing = true;
+       AND is_refreshing = true
+       AND refresh_started_at = p_expected_refresh_started_at;
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
@@ -242,7 +245,8 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.release_hubspot_token_refresh(
     p_portal_id text,
-    p_expected_token_version integer
+    p_expected_token_version integer,
+    p_expected_refresh_started_at timestamptz
 )
 RETURNS boolean
 LANGUAGE plpgsql
@@ -257,7 +261,8 @@ BEGIN
            refresh_started_at = NULL
      WHERE portal_id = p_portal_id
        AND token_version = p_expected_token_version
-       AND is_refreshing = true;
+       AND is_refreshing = true
+       AND refresh_started_at = p_expected_refresh_started_at;
 
     GET DIAGNOSTICS affected = ROW_COUNT;
     RETURN affected = 1;
@@ -268,12 +273,12 @@ REVOKE EXECUTE ON FUNCTION public.claim_comment_leads(integer, integer) FROM PUB
 REVOKE EXECUTE ON FUNCTION public.complete_comment_lead(uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.fail_comment_lead(uuid, uuid, text, integer, boolean) FROM PUBLIC, anon, authenticated;
 REVOKE EXECUTE ON FUNCTION public.claim_hubspot_token_refresh(text, integer) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, jsonb, jsonb, timestamptz) FROM PUBLIC, anon, authenticated;
-REVOKE EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, jsonb, jsonb, timestamptz) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.claim_comment_leads(integer, integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.complete_comment_lead(uuid, uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fail_comment_lead(uuid, uuid, text, integer, boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_hubspot_token_refresh(text, integer) TO service_role;
-GRANT EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, jsonb, jsonb, timestamptz) TO service_role;
-GRANT EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer) TO service_role;
+GRANT EXECUTE ON FUNCTION public.save_hubspot_refreshed_tokens(text, integer, timestamptz, jsonb, jsonb, timestamptz) TO service_role;
+GRANT EXECUTE ON FUNCTION public.release_hubspot_token_refresh(text, integer, timestamptz) TO service_role;
