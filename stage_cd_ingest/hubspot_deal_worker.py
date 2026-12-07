@@ -46,7 +46,7 @@ class DuplicateDealError(RuntimeError):
 
 
 def acquire_pipeline_lock(root: Path):
-    lock_path = root / "pipeline.lock"
+    lock_path = Path(os.environ.get("PIPELINE_LOCK_PATH", str(root / "pipeline.lock"))).expanduser().resolve()
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     handle = lock_path.open("a+")
     try:
@@ -100,7 +100,7 @@ def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
         "dealstage": "appointmentscheduled",
         "amount": "0",
         "description": description,
-        "tiktok_lead_external_id": str(lead["external_id"]),
+        "tiktok_lead_external_id": external_id,
     }
 
 
@@ -253,7 +253,7 @@ def process_claimed_lead(
                 return "created"
             except HubSpotAPIError as exc:
                 if exc.status_code == 429 and attempt < MAX_RATE_LIMIT_ATTEMPTS - 1:
-                    sleep(exc.retry_after if exc.retry_after is not None else 2 ** attempt)
+                    sleep(min(30.0, exc.retry_after) if exc.retry_after is not None else 2 ** attempt)
                     continue
                 if exc.status_code in (400, 401, 403, 404):
                     fail_claim(sb, lead, str(exc), permanent=True)
@@ -300,6 +300,9 @@ def process_claimed_lead(
 
         fail_claim(sb, lead, "HubSpot rate limit persisted after bounded retries", permanent=False)
         return "retry"
+    except DuplicateDealError as exc:
+        fail_claim(sb, lead, str(exc), permanent=True)
+        return "failed"
     except TokenRefreshError as exc:
         fail_claim(sb, lead, str(exc), permanent=exc.permanent)
         return "failed" if exc.permanent else "retry"
@@ -329,20 +332,44 @@ def fetch_active_campaign_ids(sb: Any) -> set[str]:
         start += len(rows)
 
 
+def _parse_timestamp(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def preview_queue(sb: Any) -> dict[str, int]:
     active_ids = fetch_active_campaign_ids(sb)
     start = 0
     eligible = 0
+    now = datetime.now(timezone.utc)
     while True:
         rows = (
             sb.table("comment_leads")
-            .select("id,campaign_id")
-            .in_("deal_status", ["pending", "retry"])
+            .select("id,campaign_id,deal_status,next_retry_at,lease_expires_at")
+            .in_("deal_status", ["pending", "retry", "processing"])
             .is_("deleted_at", "null")
             .range(start, start + 499)
             .execute()
         ).data or []
-        eligible += sum(1 for row in rows if str(row.get("campaign_id")) in active_ids)
+        for row in rows:
+            if str(row.get("campaign_id")) not in active_ids:
+                continue
+            status = row.get("deal_status")
+            if status in ("pending", "retry"):
+                retry_at = _parse_timestamp(row.get("next_retry_at"))
+                if retry_at is None or retry_at <= now:
+                    eligible += 1
+            elif status == "processing":
+                lease_until = _parse_timestamp(row.get("lease_expires_at"))
+                if lease_until is not None and lease_until <= now:
+                    eligible += 1
         if len(rows) < 500:
             break
         start += len(rows)
