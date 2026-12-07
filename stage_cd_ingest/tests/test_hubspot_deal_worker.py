@@ -223,6 +223,7 @@ class FakeOAuthSupabase:
                 "refresh_token": self.account["refresh_token"],
                 "expires_at": self.account["expires_at"],
                 "encryption_key_version": 1,
+                "refresh_lease_started_at": "2026-12-07T00:00:00+00:00",
             }])
         if name == "save_hubspot_refreshed_tokens":
             self.saved_args = args
@@ -284,6 +285,7 @@ class OAuthTokenTests(unittest.TestCase):
         self.assertEqual(decrypt_token_blob(saved["p_access_token"], "test-key"), "new-access")
         self.assertEqual(decrypt_token_blob(saved["p_refresh_token"], "test-key"), "rotated-refresh")
         self.assertEqual(saved["p_expected_token_version"], 1)
+        self.assertEqual(saved["p_expected_refresh_started_at"], "2026-12-07T00:00:00+00:00")
         self.assertEqual(saved["p_expires_at"], "2026-12-07T00:30:00+00:00")
         self.assertFalse(sb.released)
 
