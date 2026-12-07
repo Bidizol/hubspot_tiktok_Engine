@@ -202,8 +202,9 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 ### Supabase SQL contract
 
 `sql/hubspot_deal_worker_rpc.sql` defines the atomic claim, completion,
-failure, and per-portal OAuth refresh-lease functions. It is a reviewed
-SQL artifact only; this branch commit does not apply it to Supabase.
+failure, and per-portal OAuth refresh-lease functions. Its original migration
+has already been applied to the current Supabase project. The follow-up expiry
+migration has not been applied.
 
 The functions use `SECURITY INVOKER`, an empty search path, and explicit
 function grants restricted to `service_role`. The claim function excludes
