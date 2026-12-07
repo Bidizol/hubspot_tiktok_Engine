@@ -169,7 +169,7 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 - `--apply` is required for queue claims, OAuth refreshes, and deal creation.
   Do not use it until the Supabase RPC SQL has been reviewed and applied and
   the user has explicitly authorized a controlled deal-creation test.
-- One run is limited to at most 300 leads.
+- The default batch is 25 leads; an explicit `--limit` can raise it, but never above 300 leads per run.
 - Queue claims are atomic, use `FOR UPDATE SKIP LOCKED`, and carry a lease
   and per-lead claim token. Expired claims can be recovered after a crash.
 - Every HubSpot CRM request is paced at a minimum 110 ms interval to stay
