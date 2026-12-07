@@ -7,6 +7,10 @@ import httpx
 
 from stage_cd_ingest.hubspot_deal_worker import (
     DuplicateDealError,
+    HubSpotAPIError,
+    HubSpotDealsAPI,
+    HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS,
+    HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS,
     build_deal_properties,
     process_claimed_lead,
 )
@@ -82,6 +86,34 @@ class FakeDealsAPI:
         if self.create_error:
             raise self.create_error
         return self.create_result
+
+
+class HubSpotRequestPacingTests(unittest.TestCase):
+    def test_search_requests_use_the_stricter_interval(self):
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        api = HubSpotDealsAPI(http_client=object(), sleep=sleep, monotonic=lambda: now[0])
+        api._pace(HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS)
+        api._pace(HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS)
+        self.assertAlmostEqual(sleeps[0], HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS)
+
+    def test_general_requests_keep_the_general_interval(self):
+        now = [0.0]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        api = HubSpotDealsAPI(http_client=object(), sleep=sleep, monotonic=lambda: now[0])
+        api._pace(HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS)
+        api._pace(HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS)
+        self.assertAlmostEqual(sleeps[0], HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS)
 
 
 class DealPayloadTests(unittest.TestCase):
@@ -162,6 +194,24 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(api.search_calls, 2)
         self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
         self.assertFalse(self.sb.calls[-1][1]["p_permanent"])
+
+    def test_429_retry_after_is_respected_without_30_second_cap(self):
+        class RateLimitedOnceAPI(FakeDealsAPI):
+            def create(self, token, properties):
+                self.create_calls += 1
+                self.last_properties = properties
+                if self.create_calls == 1:
+                    raise HubSpotAPIError(429, "rate limited", retry_after=47.0)
+                return "created-after-rate-limit"
+
+        api = RateLimitedOnceAPI(searches=[[]])
+        delays = []
+        result = process_claimed_lead(
+            self.sb, TEST_LEAD, self.tokens, api, sleep=delays.append
+        )
+        self.assertEqual(result, "created")
+        self.assertEqual(delays, [47.0])
+        self.assertEqual(api.create_calls, 2)
 
     def test_multiple_matching_deals_are_failed_for_manual_review(self):
         api = FakeDealsAPI(searches=[[{"id": "deal-1"}, {"id": "deal-2"}]])
