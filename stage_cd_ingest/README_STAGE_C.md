@@ -171,16 +171,22 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
   the user has explicitly authorized a controlled deal-creation test.
 - The default batch is 25 leads; an explicit `--limit` can raise it, but never above 300 leads per run.
 - Queue claims are atomic, use `FOR UPDATE SKIP LOCKED`, and carry a lease
-  and per-lead claim token. Expired claims can be recovered after a crash.
-- Every HubSpot CRM request is paced at a minimum 110 ms interval to stay
-  below the existing worker's 10-requests-per-second operating target.
+  and per-lead claim token. The worker claims one lead only when ready to
+  process it; expired claims can be recovered after a crash. Completion and
+  failure are fenced by both claim token and unexpired lease.
+- Every HubSpot CRM request is paced at a minimum 110 ms interval, with
+  stricter 220 ms spacing for searches.
+- HTTP 429 responses are deferred through `next_retry_at`; the worker never
+  sleeps while holding a finite lead lease. Both numeric and HTTP-date
+  `Retry-After` values are supported.
 - Every lead is searched in HubSpot by `tiktok_lead_external_id` before
   creation. After an uncertain create outcome (timeout or server error), the
   worker searches again and does not immediately issue another create.
 - A lead is marked `created` and `processed_at` is set only after a HubSpot
   deal ID is verified and the matching claim token is still valid.
 - OAuth access and refresh tokens remain encrypted using the existing AES-GCM
-  representation. Refresh uses HubSpot's date-versioned
+  representation. Refresh uses a 120-second per-portal lease, fenced by token
+  version, lease timestamp, and lease expiry. It uses HubSpot's date-versioned
   `/oauth/2026-03/token` endpoint and persists both tokens when HubSpot
   returns a rotated refresh token.
 - The worker expects encryption key version 1. Other versions fail closed;
