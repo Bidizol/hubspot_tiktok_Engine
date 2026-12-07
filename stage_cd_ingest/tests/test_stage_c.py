@@ -128,13 +128,13 @@ class StageCTest(unittest.TestCase):
             self.assertEqual(result["new_local_leads"], 2)
             rows = conn.execute(
                 """
-                SELECT external_id, matched_keyword, sync_status, deal_status
+                SELECT external_id, tiktok_comment_id, matched_keyword, sync_status, deal_status
                   FROM comment_leads
-                 ORDER BY external_id
+                 ORDER BY tiktok_comment_id
                 """
             ).fetchall()
             self.assertEqual(len(rows), 2)
-            first = next(row for row in rows if row["external_id"] == "comment-1")
+            first = next(row for row in rows if row["tiktok_comment_id"] == "comment-1")
             self.assertEqual(first["matched_keyword"], "nike")
             self.assertEqual(first["sync_status"], "pending")
             self.assertEqual(first["deal_status"], "pending")
@@ -207,20 +207,16 @@ class StageCTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_comment_id_fallback_is_deterministic(self):
+    def test_external_identity_matches_existing_campaign_user_text_constraint(self):
         comment = {
-            "user_id": "user-x",
+            "comment_id": "tiktok-id-123",
             "username": "buyer",
             "text": "buy nike",
-            "created_at_epoch": 123,
         }
-        self.assertEqual(
-            comment_external_id("campaign-1", comment),
-            comment_external_id("campaign-1", comment),
-        )
-        self.assertTrue(
-            comment_external_id("campaign-1", comment).startswith("fallback:")
-        )
+        first = comment_external_id("campaign-1", comment)
+        second = comment_external_id("campaign-1", {**comment, "comment_id": "another-id"})
+        self.assertEqual(first, second)
+        self.assertEqual(len(first), 32)
 
 
 if __name__ == "__main__":
