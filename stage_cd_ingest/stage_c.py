@@ -340,7 +340,7 @@ def main() -> int:
     args = parser.parse_args()
 
     db_path = Path(args.db).expanduser().resolve()
-    content_dir = Path(args.content_dir).expanduser().resolve()
+    content_dir = Path(args.content_dir).expanduser()
     if not db_path.is_file():
         print(f"ERROR: SQLite database not found: {db_path}", file=sys.stderr)
         return 2
