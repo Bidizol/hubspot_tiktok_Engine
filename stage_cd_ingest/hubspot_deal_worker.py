@@ -13,7 +13,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -245,8 +245,6 @@ def process_claimed_lead(
     lead: dict[str, Any],
     token_provider: HubSpotTokenProvider,
     api: HubSpotDealsAPI,
-    *,
-    sleep=time.sleep,
 ) -> str:
     """Return created, recovered, retry, or failed. Never blindly replay an uncertain create."""
     portal_id = str(lead["portal_id"])
