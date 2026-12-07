@@ -83,7 +83,7 @@ def matching_keywords(text: str, keywords: list[str]) -> list[str]:
         if not tokens:
             continue
         pattern = re.compile(
-            r"(?<!\w)" + r"\s+".join(re.escape(token) for token in tokens) + r"(?!\\w)"
+            r"(?<!\w)" + r"\s+".join(re.escape(token) for token in tokens) + r"(?!\w)"
         )
         if pattern.search(folded):
             matched.append(keyword)
