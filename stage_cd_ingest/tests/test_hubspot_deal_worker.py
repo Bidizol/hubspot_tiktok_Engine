@@ -128,7 +128,7 @@ class DealProcessingTests(unittest.TestCase):
 
     def test_existing_deal_is_adopted_without_creating_another(self):
         api = FakeDealsAPI(searches=[[{"id": "existing-deal"}]])
-        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
         self.assertEqual(result, "recovered")
         self.assertEqual(api.create_calls, 0)
         self.assertEqual(self.sb.calls[0][0], "complete_comment_lead")
@@ -136,7 +136,7 @@ class DealProcessingTests(unittest.TestCase):
 
     def test_new_deal_uses_stable_property_and_completes_claim(self):
         api = FakeDealsAPI(searches=[[]], create_result="new-deal")
-        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
         self.assertEqual(result, "created")
         self.assertEqual(api.create_calls, 1)
         self.assertEqual(api.last_properties["tiktok_lead_external_id"], "a" * 32)
@@ -148,7 +148,7 @@ class DealProcessingTests(unittest.TestCase):
             searches=[[], [{"id": "created-before-timeout"}]],
             create_error=httpx.ReadTimeout("request timed out"),
         )
-        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
         self.assertEqual(result, "recovered")
         self.assertEqual(api.create_calls, 1)
         self.assertEqual(api.search_calls, 2)
@@ -156,7 +156,7 @@ class DealProcessingTests(unittest.TestCase):
 
     def test_uncertain_timeout_without_search_match_schedules_retry(self):
         api = FakeDealsAPI(searches=[[], []], create_error=httpx.ReadTimeout("request timed out"))
-        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
         self.assertEqual(result, "retry")
         self.assertEqual(api.create_calls, 1)
         self.assertEqual(api.search_calls, 2)
@@ -165,7 +165,7 @@ class DealProcessingTests(unittest.TestCase):
 
     def test_multiple_matching_deals_are_failed_for_manual_review(self):
         api = FakeDealsAPI(searches=[[{"id": "deal-1"}, {"id": "deal-2"}]])
-        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
         self.assertEqual(result, "failed")
         self.assertEqual(api.create_calls, 0)
         self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
@@ -174,7 +174,7 @@ class DealProcessingTests(unittest.TestCase):
     def test_invalid_username_is_failed_without_hubspot_calls(self):
         api = FakeDealsAPI()
         lead = {**TEST_LEAD, "tiktok_username": "unknown:user"}
-        result = process_claimed_lead(self.sb, lead, self.tokens, api, sleep=lambda _: None)
+        result = process_claimed_lead(self.sb, lead, self.tokens, api)
         self.assertEqual(result, "failed")
         self.assertEqual(api.search_calls, 0)
         self.assertEqual(api.create_calls, 0)
