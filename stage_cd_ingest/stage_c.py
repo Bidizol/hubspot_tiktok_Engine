@@ -56,14 +56,15 @@ def parse_keywords(raw: str | None) -> list[str]:
 def comment_external_id(campaign_id: str, comment: dict[str, Any]) -> str:
     """Preserve the existing Supabase uniqueness rule for campaign/user/text."""
     username = str(comment.get("username") or "").strip()
+    identity_user = username or str(comment.get("user_id") or "unknown").strip()
     text = str(comment.get("text") or "").strip()
-    if not username or not text:
-        raise ValueError("Comment is missing username or text required for stable lead identity")
+    if not text:
+        raise ValueError("Comment is missing text required for stable lead identity")
     # The existing Supabase unique_comment_per_campaign index is
     # (campaign_id, tiktok_username, comment_text). Matching this hash to that
     # key avoids conflicts with existing records during the migration period.
     return hashlib.sha256(
-        f"{campaign_id}:{username}:{text}".encode("utf-8")
+        f"{campaign_id}:{identity_user}:{text}".encode("utf-8")
     ).hexdigest()[:32]
 
 
@@ -175,10 +176,18 @@ def load_and_validate_json(path: Path, campaign: sqlite3.Row) -> list[dict[str, 
                 f"{metadata.get(key)!r} != {value!r}"
             )
 
+    video_id = str(metadata.get("video_id") or "").strip()
+    if not video_id:
+        raise ValueError("Campaign JSON metadata is missing video_id")
+
     valid: list[dict[str, Any]] = []
     for index, comment in enumerate(comments):
         if not isinstance(comment, dict):
             raise ValueError(f"Comment at index {index} is not an object")
+        if str(comment.get("video_id") or "") != video_id:
+            raise ValueError(
+                f"Comment at index {index} has a missing or mismatched video_id"
+            )
         if not isinstance(comment.get("text"), str) or not comment["text"].strip():
             continue
         valid.append(comment)
