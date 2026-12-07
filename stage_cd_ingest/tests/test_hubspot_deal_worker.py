@@ -13,6 +13,7 @@ from stage_cd_ingest.hubspot_deal_worker import (
     HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS,
     HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS,
     build_deal_properties,
+    fetch_active_campaign_ids,
     process_claimed_lead,
     run_worker,
 )
@@ -278,6 +279,41 @@ class SequentialClaimTests(unittest.TestCase):
         self.assertEqual(sb.claim_sizes, [1, 1])
         self.assertEqual(result["claimed"], 2)
         self.assertEqual(result["created"], 2)
+
+
+class ActiveCampaignFilterTests(unittest.TestCase):
+    def test_expired_campaigns_are_excluded_from_preview(self):
+        now = datetime.now(timezone.utc)
+        rows = [
+            {"id": "unexpired", "expire_date": (now + timedelta(days=1)).isoformat()},
+            {"id": "expired", "expire_date": (now - timedelta(days=1)).isoformat()},
+            {"id": "no-expiry", "expire_date": None},
+        ]
+
+        class CampaignQuery:
+            def select(self, _columns):
+                return self
+
+            def eq(self, _key, _value):
+                return self
+
+            def is_(self, _key, _value):
+                return self
+
+            def range(self, _start, _end):
+                return self
+
+            def execute(self):
+                return FakeResponse(rows)
+
+        class CampaignSupabase:
+            def table(self, _name):
+                return CampaignQuery()
+
+        self.assertEqual(
+            fetch_active_campaign_ids(CampaignSupabase()),
+            {"unexpired", "no-expiry"},
+        )
 
 
 class FakeTableQuery:
