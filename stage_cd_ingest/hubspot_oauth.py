@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 
 OAUTH_TOKEN_URL = "https://api.hubapi.com/oauth/2026-03/token"
-TOKEN_REFRESH_LEASE_SECONDS = 60
+TOKEN_REFRESH_LEASE_SECONDS = 120
 TOKEN_EXPIRY_SKEW_SECONDS = 120
 
 
@@ -236,6 +236,7 @@ class HubSpotTokenProvider:
                     "p_portal_id": portal_id,
                     "p_expected_token_version": version,
                     "p_expected_refresh_started_at": lease_started_at,
+                    "p_lease_seconds": TOKEN_REFRESH_LEASE_SECONDS,
                     "p_access_token": encrypted_access,
                     "p_refresh_token": encrypted_refresh,
                     "p_expires_at": expires_at.isoformat(),
@@ -254,6 +255,7 @@ class HubSpotTokenProvider:
                         "p_portal_id": portal_id,
                         "p_expected_token_version": version,
                         "p_expected_refresh_started_at": lease_started_at,
+                        "p_lease_seconds": TOKEN_REFRESH_LEASE_SECONDS,
                     },
                 ).execute()
             except Exception:
