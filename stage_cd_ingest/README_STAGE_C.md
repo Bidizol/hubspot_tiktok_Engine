@@ -179,9 +179,12 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 - HTTP 429 responses are deferred through `next_retry_at`; the worker never
   sleeps while holding a finite lead lease. Both numeric and HTTP-date
   `Retry-After` values are supported.
-- Every lead is searched in HubSpot by `tiktok_lead_external_id` before
-  creation. After an uncertain create outcome (timeout or server error), the
-  worker searches again and does not immediately issue another create.
+- Every lead is searched in HubSpot by `tiktok_lead_external_id_unique` before
+  creation. New deals populate both this CRM-enforced unique property and the
+  legacy `tiktok_lead_external_id` property. HubSpot rejects duplicate unique
+  values; on HTTP 409 the worker searches again and adopts the existing deal
+  when visible, otherwise it schedules a bounded retry. After an uncertain
+  create outcome (timeout or server error), the worker also searches again.
 - A lead is marked `created` and `processed_at` is set only after a HubSpot
   deal ID is verified and the matching claim token is still valid.
 - OAuth access and refresh tokens remain encrypted using the existing AES-GCM
@@ -228,8 +231,10 @@ User Comment: <original comment text>
 Reply back: ↗ https://www.tiktok.com/@username
 ```
 
-The new `tiktok_lead_external_id` property is technical and does not alter
-the visible title. The existing `tiktok_source_url` property is not changed
+The `tiktok_lead_external_id` property remains populated for compatibility.
+The additional `tiktok_lead_external_id_unique` deal property is configured
+with HubSpot uniqueness enforcement and is used for duplicate searches and
+new deal creation. Neither property alters the visible title. The existing `tiktok_source_url` property is not changed
 or populated by this worker because the old worker did not populate it.
 
 The Video and Reply back lines contain full URLs as plain text. HubSpot's
