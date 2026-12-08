@@ -79,6 +79,11 @@ if (( ISOLATED_TEST == 1 )); then
     CONTENT_DIR="$(realpath -e -- "$CONTENT_DIR")"
     DATA_DIR="$(realpath -m -- "$DATA_DIR")"
     STAGE_A_STUB="$(realpath -e -- "$STAGE_A_STUB")"
+    EXPECTED_STAGE_A_STUB="$(realpath -e -- "$ROOT/tests/fixtures/stage_a_safe_stub.sh")"
+    if [[ "$STAGE_A_STUB" != "$EXPECTED_STAGE_A_STUB" ]]; then
+        echo "Refusing isolated test: only the checked-in no-op Stage A stub is permitted." >&2
+        exit 2
+    fi
     PYTHON="$(realpath -e -- "$PYTHON")"
 
     [[ -f "$DB_PATH" ]] || { echo "Test database is not a regular file." >&2; exit 2; }
