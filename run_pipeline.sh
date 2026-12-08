@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Strict sequential pipeline: Stage A -> Stage B -> Stage C.
-# The global lock is held for the entire full-pipeline run.
+# The global lock is held for the entire run.
 
 set -Eeuo pipefail
 
-ROOT="/home/pi/hubspot_tiktok"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PYTHON="$ROOT/venv/bin/python3"
 STAGE_A="$ROOT/stage_a_comment_count/run_stage_a.sh"
 STAGE_B="$ROOT/stage_b_scraper/run_stage_b_from_sqlite.py"
@@ -13,25 +13,41 @@ LOG_DIR="$ROOT/logs"
 LOCK_FILE="$ROOT/pipeline.lock"
 
 STAGE_B_ONLY=0
+ISOLATED_TEST=0
 DB_PATH=""
-FORCE_CAMPAIGN_ID=""
-LIMIT=0
-DRY_RUN=0
+CONTENT_DIR=""
 DATA_DIR=""
+STAGE_A_STUB=""
+LIMIT=0
+
+usage() {
+    cat <<'USAGE'
+Production:
+  run_pipeline.sh [--stage-b-only] [--limit N]
+
+Isolated pipeline-control test (never runs real Stage A or scrapes TikTok):
+  run_pipeline.sh --isolated-test --db PATH --content-dir PATH
+                  --data-dir PATH --stage-a-stub PATH --python PATH
+
+The isolated mode requires an existing copied SQLite database and an existing
+isolated Content directory. Stage A is replaced by the supplied stub. Stage B
+runs with --dry-run. Stage C runs against the same copied database and Content
+directory, and may write local test leads.
+USAGE
+}
 
 while (($#)); do
     case "$1" in
         --stage-b-only) STAGE_B_ONLY=1; shift ;;
+        --isolated-test) ISOLATED_TEST=1; shift ;;
         --db) DB_PATH="${2:?Missing value for --db}"; shift 2 ;;
-        --force-campaign-id) FORCE_CAMPAIGN_ID="${2:?Missing value for --force-campaign-id}"; shift 2 ;;
-        --limit) LIMIT="${2:?Missing value for --limit}"; shift 2 ;;
-        --dry-run) DRY_RUN=1; shift ;;
+        --content-dir) CONTENT_DIR="${2:?Missing value for --content-dir}"; shift 2 ;;
         --data-dir) DATA_DIR="${2:?Missing value for --data-dir}"; shift 2 ;;
-        -h|--help)
-            echo "Usage: run_pipeline.sh [--stage-b-only] [--db PATH] [--force-campaign-id ID] [--limit N] [--dry-run] [--data-dir PATH]"
-            exit 0
-            ;;
-        *) echo "Unknown argument: $1" >&2; exit 2 ;;
+        --stage-a-stub) STAGE_A_STUB="${2:?Missing value for --stage-a-stub}"; shift 2 ;;
+        --python) PYTHON="${2:?Missing value for --python}"; shift 2 ;;
+        --limit) LIMIT="${2:?Missing value for --limit}"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
 
@@ -40,10 +56,57 @@ if ! [[ "$LIMIT" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-# Stage A is never run in test/dry-run mode. Those options are Stage B-only.
-if (( STAGE_B_ONLY == 0 )) && { (( DRY_RUN == 1 )) || [[ -n "$DB_PATH$FORCE_CAMPAIGN_ID$DATA_DIR" ]] || (( LIMIT > 0 )); }; then
-    echo "Test/filter options require --stage-b-only; refusing to run Stage A with test arguments." >&2
-    exit 2
+if (( ISOLATED_TEST == 1 )); then
+    if (( STAGE_B_ONLY == 1 )); then
+        echo "--stage-b-only cannot be combined with --isolated-test" >&2
+        exit 2
+    fi
+    if [[ -z "$DB_PATH" || -z "$CONTENT_DIR" || -z "$DATA_DIR" || -z "$STAGE_A_STUB" ]]; then
+        echo "Isolated mode requires --db, --content-dir, --data-dir and --stage-a-stub." >&2
+        exit 2
+    fi
+    if (( LIMIT != 0 )); then
+        echo "--limit is not supported in isolated pipeline mode." >&2
+        exit 2
+    fi
+
+    DB_PATH="$(realpath -e -- "$DB_PATH")"
+    CONTENT_DIR="$(realpath -e -- "$CONTENT_DIR")"
+    DATA_DIR="$(realpath -m -- "$DATA_DIR")"
+    STAGE_A_STUB="$(realpath -e -- "$STAGE_A_STUB")"
+    PYTHON="$(realpath -e -- "$PYTHON")"
+
+    [[ -f "$DB_PATH" ]] || { echo "Test database is not a regular file." >&2; exit 2; }
+    [[ -d "$CONTENT_DIR" ]] || { echo "Test Content path is not a directory." >&2; exit 2; }
+    [[ -f "$STAGE_A_STUB" && -r "$STAGE_A_STUB" ]] || {
+        echo "Stage A stub must be a readable regular file." >&2; exit 2;
+    }
+    [[ -x "$PYTHON" ]] || { echo "Python executable is not executable." >&2; exit 2; }
+
+    # Explicitly block the known production paths even if accidentally supplied.
+    if [[ "$DB_PATH" == "/home/pi/hubspot_tiktok/stage_a_comment_count/tiktok_metrics.db" ||
+          "$CONTENT_DIR" == "/home/pi/hubspot_tiktok/Content" ||
+          "$DATA_DIR" == "/home/pi/hubspot_tiktok" ]]; then
+        echo "Refusing isolated test: a production path was supplied." >&2
+        exit 2
+    fi
+    mkdir -p -- "$DATA_DIR"
+else
+    if [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB" ]]; then
+        echo "--db, --content-dir, --data-dir and --stage-a-stub require --isolated-test." >&2
+        exit 2
+    fi
+    if (( STAGE_B_ONLY == 0 )) && (( LIMIT > 0 )); then
+        echo "--limit is supported only with --stage-b-only." >&2
+        exit 2
+    fi
+fi
+
+for required in "$PYTHON" "$STAGE_B" "$STAGE_C"; do
+    [[ -f "$required" ]] || { echo "Required pipeline file missing: $required" >&2; exit 2; }
+done
+if (( ISOLATED_TEST == 0 )); then
+    [[ -f "$STAGE_A" ]] || { echo "Stage A runner missing: $STAGE_A" >&2; exit 2; }
 fi
 
 mkdir -p "$LOG_DIR"
@@ -58,33 +121,52 @@ fi
 {
     echo "=== PIPELINE START: $(date -Iseconds) ==="
 
-    if (( STAGE_B_ONLY == 0 )); then
-        echo "=== STAGE A START ==="
-        PIPELINE_LOCK_HELD=1 "$STAGE_A"
-        echo "=== STAGE A EXITED SUCCESSFULLY ==="
-    else
-        echo "=== STAGE A SKIPPED: Stage B test mode ==="
-    fi
+    if (( ISOLATED_TEST == 1 )); then
+        echo "=== ISOLATED TEST MODE: real Stage A and TikTok scraping are disabled ==="
+        echo "=== STAGE A STUB START ==="
+        PIPELINE_LOCK_HELD=1 \
+        PIPELINE_TEST_MODE=1 \
+        PIPELINE_DB_PATH="$DB_PATH" \
+        PIPELINE_CONTENT_DIR="$CONTENT_DIR" \
+        PIPELINE_DATA_DIR="$DATA_DIR" \
+            bash "$STAGE_A_STUB"
+        echo "=== STAGE A STUB EXITED SUCCESSFULLY ==="
 
-    echo "=== STAGE B START ==="
-    args=()
-    [[ -n "$DB_PATH" ]] && args+=(--db "$DB_PATH")
-    [[ -n "$FORCE_CAMPAIGN_ID" ]] && args+=(--force-campaign-id "$FORCE_CAMPAIGN_ID")
-    (( LIMIT > 0 )) && args+=(--limit "$LIMIT")
-    (( DRY_RUN == 1 )) && args+=(--dry-run)
-    [[ -n "$DATA_DIR" ]] && args+=(--data-dir "$DATA_DIR")
+        echo "=== STAGE B START (DRY RUN; NO SCRAPING) ==="
+        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" \
+            --db "$DB_PATH" --content-dir "$CONTENT_DIR" \
+            --data-dir "$DATA_DIR" --dry-run
+        echo "=== STAGE B DRY RUN EXITED SUCCESSFULLY ==="
 
-    PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"
-    echo "=== STAGE B EXITED SUCCESSFULLY ==="
-
-    if (( STAGE_B_ONLY == 0 )); then
-        echo "=== STAGE C START ==="
-        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"
+        echo "=== STAGE C START (COPIED DATABASE) ==="
+        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C" \
+            --db "$DB_PATH" --content-dir "$CONTENT_DIR"
         echo "=== STAGE C EXITED SUCCESSFULLY ==="
-        echo "=== PIPELINE A -> B -> C COMPLETED: $(date -Iseconds) ==="
+        echo "=== ISOLATED PIPELINE A -> B -> C CONTROL TEST COMPLETED ==="
     else
-        echo "=== STAGE C SKIPPED: Stage B-only test mode ==="
-        echo "=== STAGE B-ONLY RUN COMPLETED: $(date -Iseconds) ==="
+        if (( STAGE_B_ONLY == 0 )); then
+            echo "=== STAGE A START ==="
+            PIPELINE_LOCK_HELD=1 "$STAGE_A"
+            echo "=== STAGE A EXITED SUCCESSFULLY ==="
+        else
+            echo "=== STAGE A SKIPPED: Stage B test mode ==="
+        fi
+
+        echo "=== STAGE B START ==="
+        args=()
+        (( LIMIT > 0 )) && args+=(--limit "$LIMIT")
+        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"
+        echo "=== STAGE B EXITED SUCCESSFULLY ==="
+
+        if (( STAGE_B_ONLY == 0 )); then
+            echo "=== STAGE C START ==="
+            PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"
+            echo "=== STAGE C EXITED SUCCESSFULLY ==="
+            echo "=== PIPELINE A -> B -> C COMPLETED: $(date -Iseconds) ==="
+        else
+            echo "=== STAGE C SKIPPED: Stage B-only test mode ==="
+            echo "=== STAGE B-ONLY RUN COMPLETED: $(date -Iseconds) ==="
+        fi
     fi
 } 2>&1 | tee "$LOG_FILE"
 
