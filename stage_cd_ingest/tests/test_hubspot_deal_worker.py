@@ -136,6 +136,7 @@ class DealPayloadTests(unittest.TestCase):
             "Reply back: ↗ https://www.tiktok.com/@frostbite0degree",
         )
         self.assertEqual(properties["tiktok_lead_external_id"], "a" * 32)
+        self.assertEqual(properties["tiktok_lead_external_id_unique"], "a" * 32)
 
     def test_strips_single_leading_at_sign(self):
         lead = {**TEST_LEAD, "tiktok_username": "@frostbite0degree"}
@@ -175,8 +176,34 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(result, "created")
         self.assertEqual(api.create_calls, 1)
         self.assertEqual(api.last_properties["tiktok_lead_external_id"], "a" * 32)
+        self.assertEqual(api.last_properties["tiktok_lead_external_id_unique"], "a" * 32)
         self.assertEqual(self.sb.calls[-1][0], "complete_comment_lead")
         self.assertEqual(self.sb.calls[-1][1]["p_hubspot_deal_id"], "new-deal")
+
+    def test_unique_property_conflict_recovers_existing_deal_without_retry(self):
+        api = FakeDealsAPI(
+            searches=[[], [{"id": "concurrent-create-won"}]],
+            create_error=HubSpotAPIError(409, "unique property conflict"),
+        )
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "recovered")
+        self.assertEqual(api.create_calls, 1)
+        self.assertEqual(api.search_calls, 2)
+        self.assertEqual(self.sb.calls[-1][0], "complete_comment_lead")
+        self.assertEqual(self.sb.calls[-1][1]["p_hubspot_deal_id"], "concurrent-create-won")
+
+    def test_unique_property_conflict_without_visible_match_schedules_retry(self):
+        api = FakeDealsAPI(
+            searches=[[], []],
+            create_error=HubSpotAPIError(409, "unique property conflict"),
+        )
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "retry")
+        self.assertEqual(api.create_calls, 1)
+        self.assertEqual(api.search_calls, 2)
+        self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
+        self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 30)
+        self.assertFalse(self.sb.calls[-1][1]["p_permanent"])
 
     def test_uncertain_timeout_searches_for_deal_and_does_not_recreate(self):
         api = FakeDealsAPI(
