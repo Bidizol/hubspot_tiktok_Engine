@@ -13,6 +13,7 @@ from stage_cd_ingest.hubspot_deal_worker import (
     HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS,
     HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS,
     build_deal_properties,
+    fetch_active_campaign_ids,
     process_claimed_lead,
     run_worker,
 )
@@ -119,7 +120,7 @@ class HubSpotRequestPacingTests(unittest.TestCase):
 
 
 class DealPayloadTests(unittest.TestCase):
-    def test_preserves_old_title_and_description_and_appends_reply_link(self):
+    def test_builds_requested_description_order_and_labels(self):
         properties = build_deal_properties(TEST_LEAD)
         self.assertEqual(properties["dealname"], "TikTok Lead: (@frostbite0degree)")
         self.assertEqual(properties["pipeline"], "default")
@@ -128,13 +129,14 @@ class DealPayloadTests(unittest.TestCase):
         self.assertEqual(
             properties["description"],
             "Campaign: Colorless Nike\n"
-            "User: frostbite0degree\n"
-            "Keyword: buy\n"
-            "Comment: I want to buy this\n"
             "Video: https://www.tiktok.com/@brand/video/123\n"
+            "User: frostbite0degree\n"
+            "Keywords: buy\n"
+            "User Comment: I want to buy this\n"
             "Reply back: ↗ https://www.tiktok.com/@frostbite0degree",
         )
         self.assertEqual(properties["tiktok_lead_external_id"], "a" * 32)
+        self.assertEqual(properties["tiktok_lead_external_id_unique"], "a" * 32)
 
     def test_strips_single_leading_at_sign(self):
         lead = {**TEST_LEAD, "tiktok_username": "@frostbite0degree"}
@@ -174,8 +176,34 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(result, "created")
         self.assertEqual(api.create_calls, 1)
         self.assertEqual(api.last_properties["tiktok_lead_external_id"], "a" * 32)
+        self.assertEqual(api.last_properties["tiktok_lead_external_id_unique"], "a" * 32)
         self.assertEqual(self.sb.calls[-1][0], "complete_comment_lead")
         self.assertEqual(self.sb.calls[-1][1]["p_hubspot_deal_id"], "new-deal")
+
+    def test_unique_property_conflict_recovers_existing_deal_without_retry(self):
+        api = FakeDealsAPI(
+            searches=[[], [{"id": "concurrent-create-won"}]],
+            create_error=HubSpotAPIError(409, "unique property conflict"),
+        )
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "recovered")
+        self.assertEqual(api.create_calls, 1)
+        self.assertEqual(api.search_calls, 2)
+        self.assertEqual(self.sb.calls[-1][0], "complete_comment_lead")
+        self.assertEqual(self.sb.calls[-1][1]["p_hubspot_deal_id"], "concurrent-create-won")
+
+    def test_unique_property_conflict_without_visible_match_schedules_retry(self):
+        api = FakeDealsAPI(
+            searches=[[], []],
+            create_error=HubSpotAPIError(409, "unique property conflict"),
+        )
+        result = process_claimed_lead(self.sb, TEST_LEAD, self.tokens, api)
+        self.assertEqual(result, "retry")
+        self.assertEqual(api.create_calls, 1)
+        self.assertEqual(api.search_calls, 2)
+        self.assertEqual(self.sb.calls[-1][0], "fail_comment_lead")
+        self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 30)
+        self.assertFalse(self.sb.calls[-1][1]["p_permanent"])
 
     def test_uncertain_timeout_searches_for_deal_and_does_not_recreate(self):
         api = FakeDealsAPI(
@@ -278,6 +306,41 @@ class SequentialClaimTests(unittest.TestCase):
         self.assertEqual(sb.claim_sizes, [1, 1])
         self.assertEqual(result["claimed"], 2)
         self.assertEqual(result["created"], 2)
+
+
+class ActiveCampaignFilterTests(unittest.TestCase):
+    def test_expired_campaigns_are_excluded_from_preview(self):
+        now = datetime.now(timezone.utc)
+        rows = [
+            {"id": "unexpired", "expire_date": (now + timedelta(days=1)).isoformat()},
+            {"id": "expired", "expire_date": (now - timedelta(days=1)).isoformat()},
+            {"id": "no-expiry", "expire_date": None},
+        ]
+
+        class CampaignQuery:
+            def select(self, _columns):
+                return self
+
+            def eq(self, _key, _value):
+                return self
+
+            def is_(self, _key, _value):
+                return self
+
+            def range(self, _start, _end):
+                return self
+
+            def execute(self):
+                return FakeResponse(rows)
+
+        class CampaignSupabase:
+            def table(self, _name):
+                return CampaignQuery()
+
+        self.assertEqual(
+            fetch_active_campaign_ids(CampaignSupabase()),
+            {"unexpired", "no-expiry"},
+        )
 
 
 class FakeTableQuery:

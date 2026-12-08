@@ -179,9 +179,12 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 - HTTP 429 responses are deferred through `next_retry_at`; the worker never
   sleeps while holding a finite lead lease. Both numeric and HTTP-date
   `Retry-After` values are supported.
-- Every lead is searched in HubSpot by `tiktok_lead_external_id` before
-  creation. After an uncertain create outcome (timeout or server error), the
-  worker searches again and does not immediately issue another create.
+- Every lead is searched in HubSpot by `tiktok_lead_external_id_unique` before
+  creation. New deals populate both this CRM-enforced unique property and the
+  legacy `tiktok_lead_external_id` property. HubSpot rejects duplicate unique
+  values; on HTTP 409 the worker searches again and adopts the existing deal
+  when visible, otherwise it schedules a bounded retry. After an uncertain
+  create outcome (timeout or server error), the worker also searches again.
 - A lead is marked `created` and `processed_at` is set only after a HubSpot
   deal ID is verified and the matching claim token is still valid.
 - OAuth access and refresh tokens remain encrypted using the existing AES-GCM
@@ -202,39 +205,41 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 ### Supabase SQL contract
 
 `sql/hubspot_deal_worker_rpc.sql` defines the atomic claim, completion,
-failure, and per-portal OAuth refresh-lease functions. It is a reviewed
-SQL artifact only; this branch commit does not apply it to Supabase.
+failure, and per-portal OAuth refresh-lease functions. Its original migration
+has already been applied to the current Supabase project. The follow-up expiry
+migration has not been applied.
 
 The functions use `SECURITY INVOKER`, an empty search path, and explicit
-function grants restricted to `service_role`. The worker requires these
-functions to exist before `--apply` can work. Apply them only after reviewing
-the SQL and explicitly authorizing the live schema change. Verify the
-function privileges and run Supabase security advisors afterward.
+function grants restricted to `service_role`. The claim function excludes
+campaigns whose `expire_date` has passed. Existing installations need the
+separate `sql/expire_aware_hubspot_deal_worker_claim.sql` migration to update
+the already-installed claim RPC. Apply that migration only after review and
+explicit authorization; then verify function privileges and run Supabase
+security advisors.
 
 ### Preserved HubSpot deal presentation
 
-The worker keeps the original deal title and the original five description
-lines in the same order:
+The worker preserves the existing deal title. The description uses this
+field order and labels:
 
 ```text
-TikTok Lead: (@username)
-
 Campaign: <campaign name>
-User: <TikTok username>
-Keyword: <matched keyword>
-Comment: <original comment text>
 Video: <TikTok video URL>
+User: <TikTok username>
+Keywords: <matched keyword(s)>
+User Comment: <original comment text>
 Reply back: ↗ https://www.tiktok.com/@username
 ```
 
-The new `tiktok_lead_external_id` property is technical and does not alter
-the visible title. The existing `tiktok_source_url` property is not changed
+The `tiktok_lead_external_id` property remains populated for compatibility.
+The additional `tiktok_lead_external_id_unique` deal property is configured
+with HubSpot uniqueness enforcement and is used for duplicate searches and
+new deal creation. Neither property alters the visible title. The existing `tiktok_source_url` property is not changed
 or populated by this worker because the old worker did not populate it.
 
-The Reply back line includes the full TikTok profile URL. Whether HubSpot's
-standard multiline Description field renders the URL as a clickable link
-must still be verified in the deal UI; the icon's click behavior is not
-assumed.
+The Video and Reply back lines contain full URLs as plain text. HubSpot's
+standard multiline Description field is a text property; clickable rendering
+must be verified in the deal UI and is not guaranteed by Markdown syntax.
 
 ### Tests
 
@@ -252,9 +257,10 @@ not create real deals or refresh real OAuth tokens.
 
 ### Current activation boundary
 
-The 15 controlled Colorless Nike leads are already in Supabase with
-`deal_status='pending'`. They have no HubSpot deal IDs and no
-`processed_at` values. Do not run the worker with `--apply` until the RPC
-SQL has been reviewed/applied and the controlled deal-creation test is
-explicitly approved. No production pipeline, cron, Stage A, or Stage B
-changes are part of this worker.
+The 15 controlled Colorless Nike leads were successfully processed in the
+live test: all 15 HubSpot deals were found, and all 15 Supabase rows have
+`deal_status='created'`, a HubSpot deal ID, and `processed_at`. This proves
+the controlled batch only; it does not authorize production activation.
+The worker remains separate from `run_pipeline.sh` and cron. Stage A, Stage B,
+and production scheduling must remain unchanged until integration is
+explicitly approved.

@@ -1,5 +1,7 @@
 -- HubSpot deal worker: atomic queue claims and token-refresh coordination.
--- Review this file before applying it to Supabase. It is NOT applied by this commit.
+-- Baseline RPC migration already applied to the current Supabase project.
+-- Existing installations should apply expire_aware_hubspot_deal_worker_claim.sql
+-- separately after explicit approval; do not reapply this entire file.
 --
 -- All functions run as SECURITY INVOKER. The worker uses the server-side
 -- service_role key, which bypasses RLS. EXECUTE is restricted to service_role.
@@ -42,6 +44,7 @@ BEGIN
          WHERE l.deleted_at IS NULL
            AND lower(trim(COALESCE(c.status, ''))) = 'active'
            AND c.deleted_at IS NULL
+           AND (c.expire_date IS NULL OR c.expire_date > now())
            AND (
                 (
                     l.deal_status IN ('pending', 'retry')

@@ -104,10 +104,10 @@ def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
     video_url = str(lead.get("campaign_url") or "")
     description = (
         f"Campaign: {campaign_name}\n"
-        f"User: {username}\n"
-        f"Keyword: {lead.get('matched_keyword') or ''}\n"
-        f"Comment: {lead.get('comment_text') or ''}\n"
         f"Video: {video_url}\n"
+        f"User: {username}\n"
+        f"Keywords: {lead.get('matched_keyword') or ''}\n"
+        f"User Comment: {lead.get('comment_text') or ''}\n"
         f"Reply back: ↗ {profile_url}"
     )
     return {
@@ -116,7 +116,9 @@ def build_deal_properties(lead: dict[str, Any]) -> dict[str, str]:
         "dealstage": "appointmentscheduled",
         "amount": "0",
         "description": description,
+        # Keep the legacy property populated for existing reports and integrations.
         "tiktok_lead_external_id": external_id,
+        "tiktok_lead_external_id_unique": external_id,
     }
 
 
@@ -177,12 +179,16 @@ class HubSpotDealsAPI:
         payload = {
             "filterGroups": [{
                 "filters": [{
-                    "propertyName": "tiktok_lead_external_id",
+                    "propertyName": "tiktok_lead_external_id_unique",
                     "operator": "EQ",
                     "value": external_id,
                 }]
             }],
-            "properties": ["dealname", "tiktok_lead_external_id"],
+            "properties": [
+                "dealname",
+                "tiktok_lead_external_id",
+                "tiktok_lead_external_id_unique",
+            ],
             "limit": 2,
         }
         result = self._post(f"{HUBSPOT_API_BASE}/search", token, payload)
@@ -287,6 +293,26 @@ def process_claimed_lead(
             deal_id = api.create(token, properties)
             return "created" if complete_claim(sb, lead, deal_id) else "retry"
         except HubSpotAPIError as exc:
+            if exc.status_code == 409:
+                # The CRM-enforced unique property is the final guard against
+                # concurrent creates. Reconcile the winning create before retry.
+                try:
+                    recovered_id = _find_existing(api, token, external_id)
+                except DuplicateDealError as duplicate:
+                    fail_claim(sb, lead, str(duplicate), permanent=True)
+                    return "failed"
+                except Exception:
+                    recovered_id = None
+                if recovered_id and complete_claim(sb, lead, recovered_id):
+                    return "recovered"
+                fail_claim(
+                    sb,
+                    lead,
+                    "HubSpot rejected the unique external ID; no matching deal was visible yet",
+                    permanent=False,
+                    retry_seconds=30,
+                )
+                return "retry"
             if exc.status_code == 429:
                 # A 429 is an explicit rejection. Release the claim and schedule
                 # another run; never sleep while holding a finite lease.
@@ -384,13 +410,18 @@ def fetch_active_campaign_ids(sb: Any) -> set[str]:
     while True:
         rows = (
             sb.table("campaigns")
-            .select("id")
+            .select("id,expire_date")
             .eq("status", "active")
             .is_("deleted_at", "null")
             .range(start, start + 499)
             .execute()
         ).data or []
-        active.update(str(row["id"]) for row in rows if row.get("id"))
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            campaign_id = row.get("id")
+            expires_at = _parse_timestamp(row.get("expire_date"))
+            if campaign_id and (expires_at is None or expires_at > now):
+                active.add(str(campaign_id))
         if len(rows) < 500:
             return active
         start += len(rows)
