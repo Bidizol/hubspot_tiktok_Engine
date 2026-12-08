@@ -23,7 +23,7 @@ short-circuiting. It does not execute the real Stage A jobs or scrape TikTok.
 Use a fresh copy of the production SQLite database. Do not run the migration against
 the production database:
 
-    cd /home/pi/hubspot_tiktok_pipeline_test
+    cd /home/pi/hubspot_tiktok_pipeline_runner_test
 
     TEST_DB="/tmp/tiktok_metrics_pipeline_control_test.db"
     TEST_CONTENT="/tmp/tiktok_pipeline_control_Content"
