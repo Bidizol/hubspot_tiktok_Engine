@@ -66,8 +66,10 @@ Expected order in the log:
 4. ISOLATED PIPELINE A -> B -> C CONTROL TEST COMPLETED
 
 Stage C should report the number of matching comments and new local leads for the
-copied campaign. A second run should report zero new local leads because the first
-run already inserted them.
+copied campaign. After successful processing, Stage C marks the campaign completed;
+a second full pipeline run should therefore report no eligible Stage C campaigns.
+The direct Stage C idempotency check has already been verified separately by
+reprocessing the same campaign ID and observing zero new inserts.
 
 ## Verify failure short-circuiting
 
