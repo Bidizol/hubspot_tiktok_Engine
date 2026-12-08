@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Strict sequential pipeline. The global lock is held for the entire run.
-# Stage C will be added only after its input/output contract is verified.
+# Strict sequential pipeline: Stage A -> Stage B -> Stage C.
+# The global lock is held for the entire full-pipeline run.
 
 set -Eeuo pipefail
 
@@ -8,6 +8,7 @@ ROOT="/home/pi/hubspot_tiktok"
 PYTHON="$ROOT/venv/bin/python3"
 STAGE_A="$ROOT/stage_a_comment_count/run_stage_a.sh"
 STAGE_B="$ROOT/stage_b_scraper/run_stage_b_from_sqlite.py"
+STAGE_C="$ROOT/stage_cd_ingest/stage_c.py"
 LOG_DIR="$ROOT/logs"
 LOCK_FILE="$ROOT/pipeline.lock"
 
@@ -76,7 +77,15 @@ fi
     PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"
     echo "=== STAGE B EXITED SUCCESSFULLY ==="
 
-    echo "=== PIPELINE A -> B COMPLETED: $(date -Iseconds) ==="
+    if (( STAGE_B_ONLY == 0 )); then
+        echo "=== STAGE C START ==="
+        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"
+        echo "=== STAGE C EXITED SUCCESSFULLY ==="
+        echo "=== PIPELINE A -> B -> C COMPLETED: $(date -Iseconds) ==="
+    else
+        echo "=== STAGE C SKIPPED: Stage B-only test mode ==="
+        echo "=== STAGE B-ONLY RUN COMPLETED: $(date -Iseconds) ==="
+    fi
 } 2>&1 | tee "$LOG_FILE"
 
 find "$LOG_DIR" -maxdepth 1 -type f -name "pipeline_*.log" -mtime +7 -delete
