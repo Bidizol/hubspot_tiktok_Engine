@@ -89,12 +89,14 @@ if (( ISOLATED_TEST == 1 )); then
 
     # Explicitly block the known production paths even if accidentally supplied.
     PRODUCTION_ROOT="/home/pi/hubspot_tiktok"
-    case "$DB_PATH:$CONTENT_DIR:$DATA_DIR" in
-        *"$PRODUCTION_ROOT"/*|*"$PRODUCTION_ROOT":*)
-            echo "Refusing isolated test: a path inside the production root was supplied." >&2
-            exit 2
-            ;;
-    esac
+    for candidate in "$DB_PATH" "$CONTENT_DIR" "$DATA_DIR"; do
+        case "$candidate" in
+            "$PRODUCTION_ROOT"|"$PRODUCTION_ROOT"/*)
+                echo "Refusing isolated test: a path inside the production root was supplied: $candidate" >&2
+                exit 2
+                ;;
+        esac
+    done
     mkdir -p -- "$DATA_DIR"
 else
     if (( STAGE_B_ONLY == 0 )) && [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB$FORCE_CAMPAIGN_ID" || "$DRY_RUN" == "1" || "$LIMIT" != "0" ]]; then
