@@ -149,10 +149,30 @@ test has passed and production synchronization is explicitly authorized. The
 Supabase target is controlled by `SUPABASE_URL` and `SUPABASE_KEY`; verify
 that these point to a dedicated test project before applying the test.
 
-## Not yet integrated
+## Sequential pipeline integration
 
-Do not add Stage C to run_pipeline.sh, change cron, synchronize leads to
-Supabase, or create HubSpot deals until this isolated local test passes.
+The `stage-c-pipeline-integration` branch updates `run_pipeline.sh` so a full
+run executes Stage A, then Stage B, then Stage C while retaining the same
+global `pipeline.lock`. Stage C receives `PIPELINE_LOCK_HELD=1` and therefore
+does not attempt to acquire a second lock. The existing `--stage-b-only` test
+mode intentionally skips Stage C.
+
+Stage C only processes campaigns that are active, not deleted or removed,
+whose Stage B scrape status is `completed`, and whose Stage C status is
+`pending` or `failed`. It reads the canonical JSON written by Stage B. If
+Stage B exits unsuccessfully, the strict pipeline stops and does not start
+Stage C; this prevents downstream processing after a failed scraping stage.
+
+Before enabling the integrated runner on the production SQLite database, the
+additive Stage C migration must be applied once. First test it on a copied
+database using the instructions above. The migration creates a safety backup
+and adds local Stage C columns and the `comment_leads` table; it does not alter
+Supabase or HubSpot. Do not apply it to the production SQLite database until
+the copied-database test and schema review are complete and production
+migration is explicitly approved.
+
+The Supabase lead-sync script and HubSpot Deal Worker remain separate
+processes. Neither is added to `run_pipeline.sh` or cron by this integration.
 
 
 ## Isolated HubSpot deal worker (not activated)
@@ -206,16 +226,15 @@ the local SQLite database. It is not connected to `run_pipeline.sh` or cron.
 
 `sql/hubspot_deal_worker_rpc.sql` defines the atomic claim, completion,
 failure, and per-portal OAuth refresh-lease functions. Its original migration
-has already been applied to the current Supabase project. The follow-up expiry
-migration has not been applied.
+has already been applied to the current Supabase project. The follow-up
+`expire_aware_hubspot_deal_worker_claim` migration was also applied and
+verified on 2026-12-08.
 
 The functions use `SECURITY INVOKER`, an empty search path, and explicit
-function grants restricted to `service_role`. The claim function excludes
-campaigns whose `expire_date` has passed. Existing installations need the
-separate `sql/expire_aware_hubspot_deal_worker_claim.sql` migration to update
-the already-installed claim RPC. Apply that migration only after review and
-explicit authorization; then verify function privileges and run Supabase
-security advisors.
+function grants restricted to `service_role`. The installed claim function
+excludes campaigns whose `expire_date` has passed. Its definition and grants
+were verified after the migration. This is a record of the current project
+state, not an instruction to reapply the migration.
 
 ### Preserved HubSpot deal presentation
 
