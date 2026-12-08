@@ -19,6 +19,8 @@ CONTENT_DIR=""
 DATA_DIR=""
 STAGE_A_STUB=""
 LIMIT=0
+FORCE_CAMPAIGN_ID=""
+DRY_RUN=0
 
 usage() {
     cat <<'USAGE'
@@ -46,6 +48,8 @@ while (($#)); do
         --stage-a-stub) STAGE_A_STUB="${2:?Missing value for --stage-a-stub}"; shift 2 ;;
         --python) PYTHON="${2:?Missing value for --python}"; shift 2 ;;
         --limit) LIMIT="${2:?Missing value for --limit}"; shift 2 ;;
+        --force-campaign-id) FORCE_CAMPAIGN_ID="${2:?Missing value for --force-campaign-id}"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -65,8 +69,8 @@ if (( ISOLATED_TEST == 1 )); then
         echo "Isolated mode requires --db, --content-dir, --data-dir and --stage-a-stub." >&2
         exit 2
     fi
-    if (( LIMIT != 0 )); then
-        echo "--limit is not supported in isolated pipeline mode." >&2
+    if (( LIMIT != 0 || DRY_RUN != 0 )) || [[ -n "$FORCE_CAMPAIGN_ID" ]]; then
+        echo "--limit, --dry-run and --force-campaign-id are not accepted in isolated pipeline mode." >&2
         exit 2
     fi
 
@@ -92,12 +96,12 @@ if (( ISOLATED_TEST == 1 )); then
     fi
     mkdir -p -- "$DATA_DIR"
 else
-    if [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB" ]]; then
-        echo "--db, --content-dir, --data-dir and --stage-a-stub require --isolated-test." >&2
+    if (( STAGE_B_ONLY == 0 )) && [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB$FORCE_CAMPAIGN_ID" || "$DRY_RUN" == "1" || "$LIMIT" != "0" ]]; then
+        echo "Stage B test/filter options require --stage-b-only (or --isolated-test with its required paths)." >&2
         exit 2
     fi
-    if (( STAGE_B_ONLY == 0 )) && (( LIMIT > 0 )); then
-        echo "--limit is supported only with --stage-b-only." >&2
+    if (( STAGE_B_ONLY == 1 )) && [[ -n "$STAGE_A_STUB" ]]; then
+        echo "--stage-a-stub is valid only with --isolated-test." >&2
         exit 2
     fi
 fi
@@ -154,7 +158,12 @@ fi
 
         echo "=== STAGE B START ==="
         args=()
+        [[ -n "$DB_PATH" ]] && args+=(--db "$DB_PATH")
+        [[ -n "$CONTENT_DIR" ]] && args+=(--content-dir "$CONTENT_DIR")
+        [[ -n "$DATA_DIR" ]] && args+=(--data-dir "$DATA_DIR")
+        [[ -n "$FORCE_CAMPAIGN_ID" ]] && args+=(--force-campaign-id "$FORCE_CAMPAIGN_ID")
         (( LIMIT > 0 )) && args+=(--limit "$LIMIT")
+        (( DRY_RUN == 1 )) && args+=(--dry-run)
         PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"
         echo "=== STAGE B EXITED SUCCESSFULLY ==="
 
