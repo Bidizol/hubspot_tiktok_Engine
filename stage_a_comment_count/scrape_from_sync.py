@@ -284,20 +284,45 @@ def main():
                 ))
 
                 if metrics:
-                    # Update optional metrics only when TikTok supplied valid
-                    # values; a missing field must not erase a previous total.
-                    conn.execute("""
-                        UPDATE campaigns_sync
-                           SET total_likes_count = COALESCE(?, total_likes_count),
-                               total_shares_count = COALESCE(?, total_shares_count),
-                               total_saves_count = COALESCE(?, total_saves_count)
+                    # Update each optional metric only when its supplied value
+                    # differs from the stored value. Missing values are ignored.
+                    current_engagement = conn.execute("""
+                        SELECT total_likes_count, total_shares_count,
+                               total_saves_count
+                          FROM campaigns_sync
                          WHERE campaign_id = ?
-                    """, (
-                        metrics["like_count"],
-                        metrics["share_count"],
-                        metrics["save_count"],
-                        target["campaign_id"],
-                    ))
+                    """, (target["campaign_id"],)).fetchone()
+
+                    changed_fields = []
+                    changed_values = []
+                    metric_columns = (
+                        ("like_count", "total_likes_count"),
+                        ("share_count", "total_shares_count"),
+                        ("save_count", "total_saves_count"),
+                    )
+                    for metric_key, column_name in metric_columns:
+                        new_value = metrics[metric_key]
+                        old_value = current_engagement[column_name]
+                        if new_value is not None and new_value != old_value:
+                            changed_fields.append(f"{column_name} = ?")
+                            changed_values.append(new_value)
+
+                    if changed_fields:
+                        conn.execute(
+                            "UPDATE campaigns_sync SET "
+                            + ", ".join(changed_fields)
+                            + " WHERE campaign_id = ?",
+                            (*changed_values, target["campaign_id"]),
+                        )
+                        print(
+                            "    SQLITE ENGAGEMENT UPDATED: "
+                            + ", ".join(
+                                f"{column_name}={metrics[metric_key]}"
+                                for metric_key, column_name in metric_columns
+                                if metrics[metric_key] is not None
+                                and metrics[metric_key] != current_engagement[column_name]
+                            )
+                        )
 
                     # Only comment-count increases create Stage B work.
                     old_count = target["total_comments_count"]
