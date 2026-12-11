@@ -18,29 +18,31 @@ DB_FILE = os.path.join(BASE_DIR, "tiktok_metrics.db")
 load_dotenv()
 
 
-def main():
-    if not os.path.exists(DB_FILE):
-        sys.exit(f"FATAL: {DB_FILE} missing")
+def load_publish_rows(db_file=DB_FILE):
+    """Load publishable active campaign counts and engagement totals."""
+    if not os.path.exists(db_file):
+        sys.exit(f"FATAL: {db_file} missing")
 
-    conn = sqlite3.connect(DB_FILE)
+    conn = sqlite3.connect(db_file)
     conn.row_factory = sqlite3.Row
-    rows = list(conn.execute("""
-        SELECT campaign_id, total_comments_count,
-               total_likes_count, total_shared_count, total_saved_count
-          FROM campaigns_sync
-         WHERE status = 'active'
-           AND removed_at IS NULL
-           AND deleted_at IS NULL
-           AND total_comments_count IS NOT NULL
-         ORDER BY portal_id, campaign_id
-    """))
-    conn.close()
+    try:
+        return list(conn.execute("""
+            SELECT campaign_id, total_comments_count,
+                   total_likes_count, total_shared_count, total_saved_count
+              FROM campaigns_sync
+             WHERE status = 'active'
+               AND removed_at IS NULL
+               AND deleted_at IS NULL
+               AND total_comments_count IS NOT NULL
+             ORDER BY portal_id, campaign_id
+        """))
+    finally:
+        conn.close()
 
-    if not rows:
-        print("public-count batch: no active campaign counts to publish")
-        return
 
-    payload = [
+def build_payload(rows):
+    """Build the batch RPC payload without discarding stored optional metrics."""
+    return [
         {
             "campaign_id": row["campaign_id"],
             "total_comments_count": int(row["total_comments_count"]),
@@ -59,6 +61,16 @@ def main():
         }
         for row in rows
     ]
+
+
+def main():
+    rows = load_publish_rows()
+
+    if not rows:
+        print("public-count batch: no active campaign counts to publish")
+        return
+
+    payload = build_payload(rows)
 
     sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     response = sb.rpc(
