@@ -135,9 +135,12 @@ def analyse_pagination(events: list[dict], pagination_metrics: dict) -> dict:
     for index, event in enumerate(events):
         requested = event.get("requested")
         next_cursor = event.get("next_cursor")
+        api_cursor = event.get("api_cursor")
         if requested is None or next_cursor is None:
             chain_errors += 1
         else:
+            if api_cursor is not None and api_cursor != next_cursor:
+                chain_errors += 1
             if next_cursor < requested:
                 regressions += 1
             if next_cursor == requested:
@@ -360,7 +363,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
 
 
 def send_email(subject: str, body: str):
-    load_dotenv(str(CONFIG_FILE), override=False)
+    load_dotenv(str(CONFIG_FILE), override=True)
     sender = os.environ.get("SENDER_EMAIL", "").strip()
     password = os.environ.get("SENDER_PASSWORD", "")
     recipient = os.environ.get("RECIPIENT_EMAIL", "").strip()
@@ -377,13 +380,14 @@ def send_email(subject: str, body: str):
         server.send_message(message)
 
 
-def acquire_locks():
+def acquire_locks(blocking: bool = False):
     handles = []
     for path in (PIPELINE_LOCK, STAGE_A_LOCK, LOCK_FILE):
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(path, "a+")
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            operation = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle.fileno(), operation)
         except BlockingIOError:
             handle.close()
             for held in reversed(handles):
@@ -391,6 +395,17 @@ def acquire_locks():
             return None
         handles.append(handle)
     return handles
+
+
+def cleanup_stale_temp_dirs(max_age_seconds: int = 6 * 60 * 60):
+    """Remove only abandoned weekend temp roots after exclusive pipeline locks are held."""
+    now = time.time()
+    for path in Path("/tmp").glob("stage_b_weekend_*"):
+        try:
+            if path.is_dir() and now - path.stat().st_mtime > max_age_seconds:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def remove_campaign_temp_artifacts(engine, output_dir: str | None, video_id: str):
@@ -512,6 +527,7 @@ def run_once(stop_at: datetime, no_jitter: bool = False, dry_run: bool = False) 
         print("STAGE B WEEKEND SKIPPED: another pipeline, Stage A, or weekend scrape owns a lock.")
         return 0
 
+    cleanup_stale_temp_dirs()
     temp_root = None
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
     started_at = local_now().isoformat()
@@ -598,8 +614,19 @@ def run_once(stop_at: datetime, no_jitter: bool = False, dry_run: bool = False) 
     except Exception as error:
         run_error = f"{type(error).__name__}: {str(error)[:300]}"
         print(f"STAGE B WEEKEND RUN ERROR: {run_error}")
+        finished_at = local_now().isoformat()
+        try:
+            append_metric({
+                "record_type": "run",
+                "run_id": run_id,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "campaigns_attempted": len(rows),
+                "run_error": run_error,
+            })
+        except Exception as metrics_error:
+            print(f"METRICS WRITE FAILED: {type(metrics_error).__name__}")
         if rows:
-            finished_at = local_now().isoformat()
             subject, body = build_run_email(run_id, started_at, finished_at, rows, run_error)
             try:
                 send_email(subject, body)
@@ -710,14 +737,22 @@ def build_final_report() -> tuple[str, str]:
 
 
 def send_final_report() -> int:
-    subject, body = build_final_report()
-    try:
-        send_email(subject, body)
-    except Exception as error:
-        print(f"FINAL REPORT EMAIL FAILED: {type(error).__name__}")
+    handles = acquire_locks(blocking=True)
+    if handles is None:
+        print("FINAL REPORT BLOCKED: could not acquire pipeline locks.")
         return 2
-    print(f"Final weekend report emailed. Metrics file: {METRICS_FILE}")
-    return 0
+    try:
+        subject, body = build_final_report()
+        try:
+            send_email(subject, body)
+        except Exception as error:
+            print(f"FINAL REPORT EMAIL FAILED: {type(error).__name__}")
+            return 2
+        print(f"Final weekend report emailed. Metrics file: {METRICS_FILE}")
+        return 0
+    finally:
+        for handle in reversed(handles):
+            handle.close()
 
 
 def main() -> int:
