@@ -16,9 +16,24 @@ from pathlib import Path
 
 VERSION = 2
 
-STAGE_B_COLUMNS = {
+CAMPAIGN_COLUMNS = {
+    "previous_total_comments_count": "INTEGER",
+    "comment_count_change": "INTEGER NOT NULL DEFAULT 0",
+    "scrape_status": "TEXT NOT NULL DEFAULT 'idle'",
+    "last_scraped_public_count": "INTEGER",
+    "scrape_error": "TEXT",
     "scraped_comment_count": "INTEGER",
     "scrape_output_file": "TEXT",
+    "total_likes_count": "INTEGER",
+    "total_shared_count": "INTEGER",
+    "total_saved_count": "INTEGER",
+}
+METRICS_V2_COLUMNS = {
+    "portal_id": "TEXT",
+    "campaign_id": "TEXT",
+    "like_count": "INTEGER",
+    "shared_count": "INTEGER",
+    "saved_count": "INTEGER",
 }
 STAGE_C_COLUMNS = {
     "stage_c_status": "TEXT NOT NULL DEFAULT 'pending'",
@@ -94,15 +109,27 @@ def migrate(db_path: Path, apply: bool = False) -> int:
             "campaign_id", "portal_id", "name", "url", "keywords", "expire_date",
             "status", "deleted_at", "created_at", "updated_at",
             "total_comments_count", "synced_at", "removed_at",
-            "previous_total_comments_count", "comment_count_change", "scrape_status",
-            "last_scraped_public_count", "scrape_error",
         }
         missing_v1 = sorted(required_v1 - campaign_columns)
         if missing_v1:
             raise RuntimeError("Version 1 baseline is incomplete; missing: " + ", ".join(missing_v1))
 
-        additions = {**STAGE_B_COLUMNS, **STAGE_C_COLUMNS}
+        metrics_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(metrics_v2)")
+        }
+        if not metrics_columns:
+            raise RuntimeError("Required metrics_v2 table does not exist")
+        required_metrics_v1 = {"id", "ts", "url", "status", "comment_count", "error"}
+        missing_metrics_v1 = sorted(required_metrics_v1 - metrics_columns)
+        if missing_metrics_v1:
+            raise RuntimeError("metrics_v2 baseline is incomplete; missing: " + ", ".join(missing_metrics_v1))
+
+        additions = {**CAMPAIGN_COLUMNS, **STAGE_C_COLUMNS}
         missing = {name: sql for name, sql in additions.items() if name not in campaign_columns}
+        missing_metrics = {
+            name: sql for name, sql in METRICS_V2_COLUMNS.items()
+            if name not in metrics_columns
+        }
         leads_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comment_leads'"
         ).fetchone() is not None
@@ -110,9 +137,10 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         print(f"Current user_version: {version}")
         print(f"Integrity: {integrity}")
         print("Campaign columns to add: " + (", ".join(missing) if missing else "none"))
+        print("metrics_v2 columns to add: " + (", ".join(missing_metrics) if missing_metrics else "none"))
         print("comment_leads: " + ("already exists" if leads_exists else "will be created"))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and leads_exists:
+        if version == VERSION and not missing and not missing_metrics and leads_exists:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
@@ -125,9 +153,25 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         try:
             for name, sql_type in missing.items():
                 conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {name} {sql_type}")
+            for name, sql_type in missing_metrics.items():
+                conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
             conn.execute(CREATE_LEADS_SQL)
             for statement in INDEX_SQL:
                 conn.execute(statement)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_portal ON metrics_v2(portal_id, id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_campaign ON metrics_v2(campaign_id, id)")
+            lead_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(comment_leads)")
+            }
+            required_lead_columns = {
+                "campaign_id", "external_id", "tiktok_comment_id", "portal_id",
+                "tiktok_username", "comment_text", "matched_keyword", "sync_status",
+                "deal_status", "supabase_lead_id", "hubspot_deal_id",
+                "created_at", "updated_at",
+            }
+            missing_lead_columns = sorted(required_lead_columns - lead_columns)
+            if missing_lead_columns:
+                raise RuntimeError("comment_leads schema is incomplete; missing: " + ", ".join(missing_lead_columns))
             conn.execute(f"PRAGMA user_version = {VERSION}")
             conn.commit()
         except Exception:
