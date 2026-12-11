@@ -31,13 +31,30 @@ class PaginationTests(unittest.TestCase):
         events = [
             self.page(0, 50),
             self.page(50, 100),
-            self.page(100, 100, keep_going=False),
+            # TikTok's terminal response can return an API cursor beyond
+            # the paginator's intentionally stationary terminal cursor.
+            self.page(100, 100, keep_going=False, api_cursor=150),
         ]
         result = run_weekend.analyse_pagination(events, {})
         self.assertTrue(result["cursor_consistent"])
         self.assertEqual(result["pages"], 3)
         self.assertEqual(result["terminal_confirmation_pages"], 1)
         self.assertEqual(result["cursor_chain_errors"], 0)
+
+    def test_terminal_api_cursor_difference_is_not_a_cursor_error(self):
+        events = [
+            self.page(0, 50),
+            self.page(50, 50, keep_going=False, api_cursor=100),
+        ]
+        result = run_weekend.analyse_pagination(events, {})
+        self.assertTrue(result["cursor_consistent"])
+        self.assertEqual(result["cursor_chain_errors"], 0)
+
+    def test_api_cursor_mismatch_on_continuing_page_is_flagged(self):
+        events = [self.page(0, 50, keep_going=True, api_cursor=75)]
+        result = run_weekend.analyse_pagination(events, {})
+        self.assertFalse(result["cursor_consistent"])
+        self.assertEqual(result["cursor_chain_errors"], 1)
 
     def test_cursor_regression_is_flagged(self):
         events = [self.page(0, 50), self.page(50, 25)]
@@ -102,6 +119,24 @@ class MetricsRetentionTests(unittest.TestCase):
         self.assertIn("Stage A is paused", body)
         self.assertIn("not refreshed between runs", body)
         self.assertIn("observed coverage", subject)
+
+    def test_run_email_numbers_and_separates_campaigns(self):
+        rows = [
+            {"name": "Campaign One", "portal_id": "p1", "status": "completed",
+             "public_count": 100, "unique_comments": 90, "coverage_pct": 90.0,
+             "deviation": 10, "pages": 3, "duplicates_skipped": 2,
+             "cursor_consistent": True, "pagination_outcome": "COMPLETE",
+             "duration_seconds": 42},
+            {"name": "Campaign Two", "portal_id": "p2", "status": "failed",
+             "public_count": 200, "unique_comments": 0, "coverage_pct": 0.0,
+             "deviation": 200, "pages": 0, "duplicates_skipped": 0,
+             "cursor_consistent": None, "pagination_outcome": "FAILED",
+             "duration_seconds": 5},
+        ]
+        _, body = run_weekend.build_run_email("test-run", "start", "finish", rows)
+        self.assertIn("01/02  Campaign One", body)
+        self.assertIn("02/02  Campaign Two", body)
+        self.assertIn("-" * 56, body)
 
 
 if __name__ == "__main__":
