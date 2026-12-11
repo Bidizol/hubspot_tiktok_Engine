@@ -178,15 +178,12 @@ def sync(apply_changes):
                 return
 
             CONTENT_DIR.mkdir(parents=True, exist_ok=True)
-            conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
-                    campaign_id TEXT PRIMARY KEY,
-                    portal_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
+            state_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (STATE_TABLE,),
+            ).fetchone()
+            if not state_exists:
+                fail("content_sync_state_v2 is missing; run the central SQLite migration first.")
 
             # Apply planned filesystem operations.
             for action, campaign_id, source, target in actions:
