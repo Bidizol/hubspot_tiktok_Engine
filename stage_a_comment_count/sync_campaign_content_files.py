@@ -37,7 +37,9 @@ def load_campaigns(conn):
     rows = conn.execute("""
         SELECT campaign_id, portal_id, name
         FROM campaigns_sync
-        WHERE removed_at IS NULL
+        WHERE lower(trim(COALESCE(status, ''))) = 'active'
+          AND deleted_at IS NULL
+          AND removed_at IS NULL
         ORDER BY portal_id, name, campaign_id
     """).fetchall()
 
