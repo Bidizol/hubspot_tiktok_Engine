@@ -146,15 +146,41 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         content_state_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_sync_state_v2'"
         ).fetchone() is not None
+        lead_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(comment_leads)")}
+            if leads_exists else set()
+        )
+        required_lead_columns = {
+            "campaign_id", "external_id", "tiktok_comment_id", "portal_id",
+            "tiktok_username", "comment_text", "matched_keyword", "sync_status",
+            "deal_status", "supabase_lead_id", "hubspot_deal_id",
+            "created_at", "updated_at",
+        }
+        missing_lead_columns = sorted(required_lead_columns - lead_columns) if leads_exists else []
+        content_state_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")}
+            if content_state_exists else set()
+        )
+        required_content_state = {
+            "campaign_id", "portal_id", "name", "relative_path", "updated_at",
+        }
+        missing_content_state_columns = (
+            sorted(required_content_state - content_state_columns)
+            if content_state_exists else []
+        )
         print(f"Database: {db_path}")
         print(f"Current user_version: {version}")
         print(f"Integrity: {integrity}")
         print("Campaign columns to add: " + (", ".join(missing) if missing else "none"))
         print("metrics_v2 columns to add: " + (", ".join(missing_metrics) if missing_metrics else "none"))
         print("comment_leads: " + ("already exists" if leads_exists else "will be created"))
+        if missing_lead_columns:
+            print("comment_leads schema missing: " + ", ".join(missing_lead_columns))
         print("content_sync_state_v2: " + ("already exists" if content_state_exists else "will be created"))
+        if missing_content_state_columns:
+            print("content_sync_state_v2 schema missing: " + ", ".join(missing_content_state_columns))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists:
+        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
