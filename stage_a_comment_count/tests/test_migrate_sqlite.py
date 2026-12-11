@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from stage_a_comment_count.migrate_sqlite import migrate
+
+
+class CentralSQLiteMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "test.db"
+        conn = sqlite3.connect(self.db)
+        conn.executescript("""
+            CREATE TABLE campaigns_sync (
+                campaign_id TEXT PRIMARY KEY,
+                portal_id TEXT NOT NULL,
+                name TEXT,
+                url TEXT NOT NULL,
+                keywords TEXT,
+                expire_date TEXT,
+                status TEXT,
+                deleted_at TEXT,
+                created_at TEXT,
+                updated_at TEXT,
+                total_comments_count INTEGER NOT NULL DEFAULT 0,
+                synced_at TEXT NOT NULL,
+                removed_at TEXT,
+                UNIQUE(portal_id, url)
+            );
+            CREATE TABLE metrics_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                url TEXT NOT NULL,
+                status TEXT NOT NULL,
+                comment_count INTEGER,
+                error TEXT
+            );
+            INSERT INTO campaigns_sync (
+                campaign_id, portal_id, name, url, total_comments_count, synced_at
+            ) VALUES ('campaign-1', 'portal-1', 'Demo', 'https://tiktok.com/@demo/video/1', 12, 'now');
+            INSERT INTO metrics_v2 (ts, url, status, comment_count)
+            VALUES ('now', 'https://tiktok.com/@demo/video/1', 'ok', 12);
+            PRAGMA user_version = 1;
+        """)
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_plan_only_does_not_change_schema_or_version(self):
+        self.assertEqual(migrate(self.db, apply=False), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertNotIn(
+                "stage_c_status",
+                {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")},
+            )
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comment_leads'"
+            ).fetchone())
+        finally:
+            conn.close()
+
+    def test_apply_is_additive_and_preserves_existing_rows(self):
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            row = conn.execute(
+                "SELECT campaign_id, total_comments_count FROM campaigns_sync"
+            ).fetchone()
+            self.assertEqual(row, ("campaign-1", 12))
+            metric = conn.execute(
+                "SELECT comment_count FROM metrics_v2"
+            ).fetchone()
+            self.assertEqual(metric, (12,))
+            campaign_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
+            }
+            self.assertTrue({
+                "scrape_status", "scraped_comment_count", "scrape_output_file",
+                "total_likes_count", "stage_c_status", "new_leads_count",
+            }.issubset(campaign_columns))
+            metric_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(metrics_v2)")
+            }
+            self.assertTrue({"portal_id", "campaign_id", "like_count", "shared_count", "saved_count"}.issubset(metric_columns))
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comment_leads'"
+            ).fetchone())
+            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        finally:
+            conn.close()
+
+    def test_second_apply_is_idempotent(self):
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM campaigns_sync").fetchone()[0], 1)
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
