@@ -43,6 +43,15 @@ STAGE_C_COLUMNS = {
     "matching_comments_count": "INTEGER NOT NULL DEFAULT 0",
     "new_leads_count": "INTEGER NOT NULL DEFAULT 0",
 }
+CREATE_CONTENT_STATE_SQL = """
+CREATE TABLE IF NOT EXISTS content_sync_state_v2 (
+    campaign_id TEXT PRIMARY KEY,
+    portal_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    relative_path TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
 CREATE_LEADS_SQL = """
 CREATE TABLE IF NOT EXISTS comment_leads (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,14 +143,18 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         leads_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comment_leads'"
         ).fetchone() is not None
+        content_state_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_sync_state_v2'"
+        ).fetchone() is not None
         print(f"Database: {db_path}")
         print(f"Current user_version: {version}")
         print(f"Integrity: {integrity}")
         print("Campaign columns to add: " + (", ".join(missing) if missing else "none"))
         print("metrics_v2 columns to add: " + (", ".join(missing_metrics) if missing_metrics else "none"))
         print("comment_leads: " + ("already exists" if leads_exists else "will be created"))
+        print("content_sync_state_v2: " + ("already exists" if content_state_exists else "will be created"))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and not missing_metrics and leads_exists:
+        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
@@ -156,6 +169,7 @@ def migrate(db_path: Path, apply: bool = False) -> int:
                 conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {name} {sql_type}")
             for name, sql_type in missing_metrics.items():
                 conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
+            conn.execute(CREATE_CONTENT_STATE_SQL)
             conn.execute(CREATE_LEADS_SQL)
             for statement in INDEX_SQL:
                 conn.execute(statement)
