@@ -45,7 +45,7 @@ PIPELINE_LOCK = ROOT / "pipeline.lock"
 STAGE_A_LOCK = ROOT / "stage_a_comment_count" / "run_stage_a.lock"
 SAST = ZoneInfo("Africa/Johannesburg")
 DEFAULT_STOP_AT = "2026-12-14T10:00:00+02:00"
-MAX_COMMENTS_HARD_LIMIT = 100_000
+MAX_COMMENTS_HARD_LIMIT = 25_000  # Existing paginator: 500 batches x 50 comments/page
 DEFAULT_MINIMUM_COMMENT_LIMIT = 10_000
 JITTER_MAX_SECONDS = 120
 
@@ -284,6 +284,7 @@ def aggregate_rows(rows: list[dict]) -> dict:
         ) if cursor_measured else None,
         "completed_campaign_scrapes": sum(1 for r in rows if r.get("status") == "completed"),
         "incomplete_campaign_scrapes": sum(1 for r in rows if r.get("status") != "completed"),
+        "cap_limited_observations": sum(1 for r in rows if r.get("limit_may_have_truncated")),
     }
 
 
@@ -326,7 +327,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
         f"Cursor consistency rate: {format_coverage(stats['cursor_consistency_pct'])}",
         "",
         "CAMPAIGN DETAILS",
-        "Portal | Campaign | Status | Unique/Public | Coverage | Deviation | Pages | Duplicates | Cursor | Pagination",
+        "Portal | Campaign | Status | Unique/Public | Coverage | Deviation | Pages | Duplicates | Cursor | Pagination | Cap risk",
     ]
     for row in rows:
         public = row.get("public_count")
@@ -343,7 +344,8 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
             f"{unique}/{public_text} | {format_coverage(row.get('coverage_pct'))} | "
             f"{deviation_text} | {safe_int(row.get('pages'))} | "
             f"{safe_int(row.get('duplicates_skipped'))} | {cursor_text} | "
-            f"{row.get('pagination_outcome') or 'unknown'}"
+            f"{row.get('pagination_outcome') or 'unknown'} | "
+            f"{'YES' if row.get('limit_may_have_truncated') else 'no'}"
         )
         if row.get("stop_reason") and row.get("status") != "completed":
             lines.append(f"  Stop reason: {row['stop_reason']}")
@@ -498,7 +500,10 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             "terminal_confirmation_pages": pagination["terminal_confirmation_pages"],
             "pagination_telemetry_available": pagination["telemetry_available"],
             "comment_limit": comment_limit,
-            "limit_may_have_truncated": bool(target > comment_limit or video_result.get("stop_reason") == "max_comments_reached"),
+            "limit_may_have_truncated": bool(
+                target > comment_limit
+                or video_result.get("stop_reason") in {"max_comments_reached", "max_batches_reached"}
+            ),
             "duration_seconds": round(time.monotonic() - started, 3),
             "error_code": video_result.get("error_code"),
             "error_type": video_result.get("error_type"),
@@ -684,9 +689,10 @@ def build_final_report() -> tuple[str, str]:
         f"({format_coverage(stats['cursor_consistency_pct'])})",
         f"Completed campaign scrapes: {stats['completed_campaign_scrapes']}",
         f"Incomplete/failed campaign scrapes: {stats['incomplete_campaign_scrapes']}",
+        f"Potential comment/page-cap-limited observations: {stats['cap_limited_observations']}",
         "",
         "PER-CAMPAIGN RESULTS",
-        "Portal | Campaign | Runs | Mean coverage | Min | Max | Completed | Cursor consistent",
+        "Portal | Campaign | Runs | Mean coverage | Min | Max | Mean deviation | Completed | Cursor consistent",
     ]
     campaign_summaries = []
     for campaign_key, observations in by_campaign.items():
@@ -695,19 +701,23 @@ def build_final_report() -> tuple[str, str]:
         coverage_min = round(min(measured), 2) if measured else None
         coverage_max = round(max(measured), 2) if measured else None
         first = observations[0]
+        deviations = [r["deviation"] for r in observations if r.get("deviation") is not None]
+        deviation_mean = round(mean(deviations), 1) if deviations else None
         cursor_rows = [r for r in observations if r.get("cursor_consistent") is not None]
         cursor_ok = sum(1 for r in cursor_rows if r.get("cursor_consistent"))
         campaign_summaries.append((coverage_mean, first, len(observations), coverage_min, coverage_max,
+                                   deviation_mean,
                                    sum(1 for r in observations if r.get("status") == "completed"),
                                    cursor_ok, len(cursor_rows)))
     campaign_summaries.sort(key=lambda item: (
         item[0] is None, item[0] if item[0] is not None else -1
     ))
-    for avg, first, count, low, high, completed, cursor_ok, cursor_total in campaign_summaries:
+    for avg, first, count, low, high, deviation_avg, completed, cursor_ok, cursor_total in campaign_summaries:
+        deviation_text = "n/a" if deviation_avg is None else f"{deviation_avg:+.1f}"
         lines.append(
             f"{first.get('portal_id')} | {first.get('name')} | {count} | "
             f"{format_coverage(avg)} | {format_coverage(low)} | {format_coverage(high)} | "
-            f"{completed}/{count} | {cursor_ok}/{cursor_total}"
+            f"{deviation_text} | {completed}/{count} | {cursor_ok}/{cursor_total}"
         )
 
     lines.extend(["", "PER-PORTAL RESULTS", "Portal | Observations | Mean coverage | At least 90% | Below 85%"])
