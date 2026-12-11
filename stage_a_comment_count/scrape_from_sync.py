@@ -29,24 +29,37 @@ PAGE_DATA = re.compile(
 )
 
 
-def ensure_campaign_tracking_schema(conn):
-    """Add Stage B tracking columns without changing existing campaign data."""
-    columns = {
+def require_schema(conn):
+    """Validate the migrated Stage A metrics schema without runtime DDL."""
+    campaign_columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
     }
-    additions = {
-        "previous_total_comments_count": "INTEGER",
-        "comment_count_change": "INTEGER NOT NULL DEFAULT 0",
-        "scrape_status": "TEXT NOT NULL DEFAULT 'idle'",
-        "last_scraped_public_count": "INTEGER",
-        "scrape_error": "TEXT",
+    required_campaign = {
+        "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
+        "removed_at", "total_comments_count", "previous_total_comments_count",
+        "comment_count_change", "scrape_status", "last_scraped_public_count",
+        "scrape_error", "total_likes_count", "total_shared_count",
+        "total_saved_count",
     }
-    for name, declaration in additions.items():
-        if name not in columns:
-            conn.execute(
-                f"ALTER TABLE campaigns_sync ADD COLUMN {name} {declaration}"
-            )
-    conn.commit()
+    missing = sorted(required_campaign - campaign_columns)
+    if missing:
+        raise RuntimeError(
+            "campaigns_sync schema is incomplete: " + ", ".join(missing)
+            + ". Run stage_a_comment_count/migrate_sqlite.py first."
+        )
+    metrics_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(metrics_v2)")
+    }
+    required_metrics = {
+        "ts", "url", "status", "comment_count", "error", "portal_id",
+        "campaign_id", "like_count", "shared_count", "saved_count",
+    }
+    missing = sorted(required_metrics - metrics_columns)
+    if missing:
+        raise RuntimeError(
+            "metrics_v2 schema is incomplete: " + ", ".join(missing)
+            + ". Run stage_a_comment_count/migrate_sqlite.py first."
+        )
 
 
 def load_targets(conn):
@@ -237,9 +250,7 @@ def main():
 
     session = None
     try:
-        if not args.dry_run:
-            ensure_campaign_tracking_schema(conn)
-
+        require_schema(conn)
         targets = load_targets(conn)
         if args.limit:
             targets = targets[:args.limit]
