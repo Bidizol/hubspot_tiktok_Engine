@@ -95,5 +95,83 @@ class CommentCountChangeTests(unittest.TestCase):
         self.assertEqual(scraper.classify_comment_count_change(10, 10), (10, 0, "unchanged"))
 
 
+
+class StatusTransitionAlertTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.execute("""
+            CREATE TABLE metrics_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                campaign_id TEXT,
+                status TEXT
+            )
+        """)
+        self.conn.execute("""
+            CREATE TABLE campaign_changes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                campaign_id TEXT,
+                portal_id TEXT,
+                field TEXT,
+                old_value TEXT,
+                new_value TEXT,
+                detected_at TEXT,
+                emailed_at TEXT
+            )
+        """)
+        self.campaign_id = "campaign-alert-test"
+
+    def tearDown(self):
+        self.conn.close()
+
+    def _record_observation(self, status, timestamp):
+        previous = self.conn.execute(
+            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT 1",
+            (self.campaign_id,),
+        ).fetchone()
+        previous_status = previous[0] if previous else None
+        scraper.log_status_transition(
+            self.conn, self.campaign_id, "portal-test",
+            previous_status, status, timestamp,
+        )
+        self.conn.execute(
+            "INSERT INTO metrics_v2 (campaign_id, status) VALUES (?, ?)",
+            (self.campaign_id, status),
+        )
+        self.conn.commit()
+
+    def _events(self):
+        return [
+            row[0] for row in self.conn.execute(
+                "SELECT field FROM campaign_changes WHERE campaign_id=? ORDER BY id",
+                (self.campaign_id,),
+            )
+        ]
+
+    def test_first_failure_does_not_create_loss_alert(self):
+        self._record_observation("fail", "t1")
+        self.assertEqual(self._events(), [])
+
+    def test_second_consecutive_failure_does_not_create_loss_alert(self):
+        self._record_observation("fail", "t1")
+        self._record_observation("fail", "t2")
+        self.assertEqual(self._events(), [])
+
+    def test_third_consecutive_failure_creates_one_loss_alert(self):
+        for timestamp in ("t1", "t2", "t3"):
+            self._record_observation("fail", timestamp)
+        self.assertEqual(self._events(), ["video_lost"])
+
+    def test_recovery_after_three_failures_creates_one_recovery_alert(self):
+        for timestamp in ("t1", "t2", "t3"):
+            self._record_observation("fail", timestamp)
+        self._record_observation("ok", "t4")
+        self.assertEqual(self._events(), ["video_lost", "video_recovered"])
+
+    def test_additional_failures_during_same_outage_do_not_duplicate_alert(self):
+        for timestamp in ("t1", "t2", "t3", "t4", "t5"):
+            self._record_observation("fail", timestamp)
+        self.assertEqual(self._events(), ["video_lost"])
+
+
 if __name__ == "__main__":
     unittest.main()
