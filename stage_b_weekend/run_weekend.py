@@ -141,7 +141,10 @@ def analyse_pagination(events: list[dict], pagination_metrics: dict) -> dict:
         if requested is None or next_cursor is None:
             chain_errors += 1
         else:
-            if api_cursor is not None and api_cursor != next_cursor:
+            # TikTok may return an API cursor on a terminal page even though
+            # the paginator intentionally keeps its internal cursor unchanged.
+            # Only compare the API cursor when the scraper will follow it.
+            if event.get("continue_after_page") and api_cursor is not None and api_cursor != next_cursor:
                 chain_errors += 1
             if next_cursor < requested:
                 regressions += 1
@@ -329,9 +332,9 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
         f"Cursor consistency rate: {format_coverage(stats['cursor_consistency_pct'])}",
         "",
         "CAMPAIGN DETAILS",
-        "Portal | Campaign | Status | Unique/Public | Coverage | Deviation | Pages | Duplicates | Cursor | Pagination | Cap risk",
     ]
-    for row in rows:
+    total_campaigns = len(rows)
+    for index, row in enumerate(rows, start=1):
         public = row.get("public_count")
         public_text = "unknown" if public is None else str(safe_int(public, 0))
         unique = safe_int(row.get("unique_comments"), 0)
@@ -341,18 +344,19 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
             "not measured" if row.get("cursor_consistent") is None
             else ("consistent" if row["cursor_consistent"] else "inconsistent")
         )
-        lines.append(
-            f"{row.get('portal_id')} | {row.get('name')} | {row.get('status')} | "
-            f"{unique}/{public_text} | {format_coverage(row.get('coverage_pct'))} | "
-            f"{deviation_text} | {safe_int(row.get('pages'))} | "
-            f"{safe_int(row.get('duplicates_skipped'))} | {cursor_text} | "
-            f"{row.get('pagination_outcome') or 'unknown'} | "
-            f"{'YES' if row.get('limit_may_have_truncated') else 'no'}"
-        )
+        lines.extend([
+            "",
+            f"{index:02d}/{total_campaigns:02d}  {row.get('name') or 'Unnamed campaign'}",
+            f"Portal: {row.get('portal_id')} | Status: {row.get('status')}",
+            f"Unique/public comments: {unique}/{public_text} | Coverage: {format_coverage(row.get('coverage_pct'))} | Deviation: {deviation_text}",
+            f"Pages: {safe_int(row.get('pages'))} | Duplicates skipped: {safe_int(row.get('duplicates_skipped'))} | Cursor: {cursor_text}",
+            f"Pagination: {row.get('pagination_outcome') or 'unknown'} | Cap risk: {'YES' if row.get('limit_may_have_truncated') else 'no'} | Duration: {safe_int(row.get('duration_seconds'))} seconds",
+        ])
         if row.get("stop_reason") and row.get("status") != "completed":
-            lines.append(f"  Stop reason: {row['stop_reason']}")
+            lines.append(f"Stop reason: {row['stop_reason']}")
         if row.get("public_count_observed_at"):
-            lines.append(f"  Public-count reference observed: {row['public_count_observed_at']}")
+            lines.append(f"Public-count reference observed: {row['public_count_observed_at']}")
+        lines.append("-" * 56)
     if run_error:
         lines.extend(["", f"RUN ERROR: {run_error}"])
     lines.extend([
