@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 
 # STAGE A: Campaign synchronization and local public comment-count monitoring.
-# Directory: /home/pi/hubspot_tiktok/stage_a_comment_count
+# Directory is resolved relative to this script so the checkout is portable.
 
 set -Eeuo pipefail
 
-STAGE_A_DIR="/home/pi/hubspot_tiktok/stage_a_comment_count"
-PYTHON="/home/pi/hubspot_tiktok/venv/bin/python3"
-LOG_DIR="/home/pi/hubspot_tiktok/logs"
+STAGE_A_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd -- "$STAGE_A_DIR/.." && pwd)"
+PYTHON="${PYTHON:-$PROJECT_ROOT/venv/bin/python3}"
+LOG_DIR="$PROJECT_ROOT/logs"
 
 cd "$STAGE_A_DIR"
 mkdir -p "$LOG_DIR"
@@ -17,7 +18,7 @@ LOG_FILE="$LOG_DIR/stage_a_run_$(date +%Y%m%d_%H%M%S).log"
 # A direct/cron Stage A run must own the same global lock as the full pipeline.
 # The pipeline runner sets PIPELINE_LOCK_HELD=1 after acquiring that lock itself.
 if [[ "${PIPELINE_LOCK_HELD:-0}" != "1" ]]; then
-    PIPELINE_LOCK_FILE="/home/pi/hubspot_tiktok/pipeline.lock"
+    PIPELINE_LOCK_FILE="${PIPELINE_LOCK_PATH:-$PROJECT_ROOT/pipeline.lock}"
     exec 8>"$PIPELINE_LOCK_FILE"
     if ! flock -n 8; then
         echo "=== STAGE A SKIPPED: another pipeline stage owns the global lock: $(date -Iseconds) ===" |
