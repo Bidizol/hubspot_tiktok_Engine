@@ -148,44 +148,50 @@ def fetch_public_metrics(session, url):
 
 
 def log_status_transition(conn, campaign_id, portal_id, prev_status, new_status, now):
-    """Emit video_lost after 3 consecutive failures and video_recovered on recovery."""
+    """Record one loss alert after 3 failures and one recovery after that outage."""
     streak_limit = 3
-
-    if prev_status == new_status:
-        return
-
-    if new_status == "fail":
-        streak = 0
-        for (status,) in conn.execute(
+    recent_statuses = [
+        row[0] for row in conn.execute(
             "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
             (campaign_id, streak_limit),
-        ):
+        )
+    ]
+
+    unresolved_loss = conn.execute("""
+        SELECT 1
+          FROM campaign_changes AS lost
+         WHERE lost.campaign_id = ?
+           AND lost.field = 'video_lost'
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM campaign_changes AS recovered
+                WHERE recovered.campaign_id = lost.campaign_id
+                  AND recovered.field = 'video_recovered'
+                  AND recovered.id > lost.id
+           )
+         ORDER BY lost.id DESC
+         LIMIT 1
+    """, (campaign_id,)).fetchone()
+
+    if new_status == "fail":
+        # Include the failure about to be inserted. Do not short-circuit when
+        # prev_status is also fail: that is exactly how a streak is formed.
+        failure_streak = 1
+        for status in recent_statuses:
             if status != "fail":
                 break
-            streak += 1
-        streak += 1  # include the failure about to be inserted
-        if streak < streak_limit:
-            return
-
-        already = conn.execute("""
-            SELECT 1 FROM campaign_changes
-             WHERE campaign_id=? AND field='video_lost' AND emailed_at IS NULL
-             LIMIT 1
-        """, (campaign_id,)).fetchone()
-        if already:
+            failure_streak += 1
+        if failure_streak < streak_limit or unresolved_loss:
             return
         field = "video_lost"
 
     elif new_status == "ok":
-        streak = 0
-        for (status,) in conn.execute(
-            "SELECT status FROM metrics_v2 WHERE campaign_id=? ORDER BY id DESC LIMIT ?",
-            (campaign_id, streak_limit),
-        ):
-            if status != "fail":
-                break
-            streak += 1
-        if streak < streak_limit:
+        # A recovery is meaningful only after a confirmed, unresolved outage.
+        if len(recent_statuses) < streak_limit:
+            return
+        if any(status != "fail" for status in recent_statuses):
+            return
+        if not unresolved_loss:
             return
         field = "video_recovered"
 
