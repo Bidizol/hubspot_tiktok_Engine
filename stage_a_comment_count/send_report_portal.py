@@ -11,18 +11,21 @@ successful scrapes. Format:
 No email when nothing changed. No summary. No per-portal blocks.
 """
 import os, sys, sqlite3, argparse, smtplib
+from dotenv import load_dotenv
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from zoneinfo import ZoneInfo
 
+load_dotenv()
+
 BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
 DB_FILE  = os.path.join(BASE_DIR, "tiktok_metrics.db")
 SAST     = ZoneInfo("Africa/Johannesburg")
 
-SENDER_EMAIL    = "mandiyandiyakhonyana@gmail.com"
-SENDER_PASSWORD = "rkzh evvv ssuz jqpu"
-RECIPIENT_EMAIL = "bidizola@gmail.com"
+SENDER_EMAIL    = os.environ.get("SENDER_EMAIL", "mandiyandiyakhonyana@gmail.com")
+SENDER_PASSWORD = os.environ.get("SENDER_PASSWORD", "")
+RECIPIENT_EMAIL = os.environ.get("RECIPIENT_EMAIL", "bidizola@gmail.com")
 
 def send_email(subject, body):
     if not SENDER_PASSWORD:
