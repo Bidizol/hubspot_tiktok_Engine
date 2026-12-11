@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from curl_cffi import requests
 
-BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE = os.path.join(BASE_DIR, "tiktok_metrics.db")
 SAST = ZoneInfo("Africa/Johannesburg")
 BROWSER = "safari184"
