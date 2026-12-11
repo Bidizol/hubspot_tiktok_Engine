@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""ISOLATED: sync active campaigns Supabase -> local SQLite COPY,
-and append every field-level change to campaign_changes.
-Writes ONLY to ./tiktok_metrics.db. Idempotent. Flock-guarded."""
+"""Sync active Supabase campaigns into the local Stage A SQLite database.
+Append field-level campaign changes. Idempotent and flock-guarded."""
 import os, re, sys, fcntl, sqlite3
 from datetime import datetime, timezone
 from dotenv import load_dotenv
