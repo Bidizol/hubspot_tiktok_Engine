@@ -25,7 +25,7 @@ class StageCTest(unittest.TestCase):
         self.content.mkdir()
 
         conn = sqlite3.connect(self.db)
-        conn.execute(
+        conn.executescript(
             """
             CREATE TABLE campaigns_sync (
                 campaign_id TEXT PRIMARY KEY,
