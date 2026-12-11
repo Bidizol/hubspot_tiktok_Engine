@@ -14,7 +14,7 @@ the normal Stage B implementation.
   completed cache checkpoints cannot make a later scrape appear complete.
 - Runs one campaign at a time (MAX_WORKERS=1) for Raspberry Pi memory safety.
 - Sets the per-campaign comment cap to at least 10,000 and up to 15% above the
-  stored public count, with the existing 100,000 hard limit.
+  stored public count, with the existing paginator's effective 25,000-comment limit (500 batches of 50). Scrapes that reach a comment or page cap are flagged.
 - Captures page-level cursor progression, records received, accepted comments,
   duplicate comments, empty pages, and pagination outcomes.
 - Does not write campaign status, campaign JSON, Supabase, leads, or HubSpot.
