@@ -71,7 +71,7 @@ def load_state(conn):
         (STATE_TABLE,),
     ).fetchone()
     if not exists:
-        return {}
+        fail("content_sync_state_v2 is missing; run the central SQLite migration first.")
     rows = conn.execute(
         f"SELECT campaign_id, portal_id, name, relative_path FROM {STATE_TABLE}"
     ).fetchall()
