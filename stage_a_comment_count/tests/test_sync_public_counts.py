@@ -3,7 +3,9 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import sync_public_counts as publisher
 
 
