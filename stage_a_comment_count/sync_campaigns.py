@@ -13,7 +13,7 @@ BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
 DB_FILE  = os.path.join(BASE_DIR, "tiktok_metrics.db")
 LOCK_FILE = os.path.join(BASE_DIR, "sync.lock")
 
-SEL = "id,portal_id,name,url,keywords,expire_date,last_comment_count,status,deleted_at"
+SEL = "id,portal_id,name,url,keywords,expire_date,total_comments_count,status,deleted_at"
 
 TIKTOK_CANON = re.compile(r'^(https?://(?:www\.)?tiktok\.com/@[^/]+/video/\d+)')
 def canon(u: str) -> str:
@@ -39,6 +39,19 @@ def log_change(conn, campaign_id, portal_id, field, old, new, now):
         VALUES (?,?,?,?,?,?)
     """, (campaign_id, portal_id, field, old, new, now))
 
+def ensure_schema(conn):
+    """Add the current public comment count column if this database predates it."""
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
+    }
+    if "total_comments_count" not in columns:
+        conn.execute("""
+            ALTER TABLE campaigns_sync
+            ADD COLUMN total_comments_count INTEGER NOT NULL DEFAULT 0
+        """)
+        conn.commit()
+
+
 def main():
     if not os.path.exists(DB_FILE):
         sys.exit(f"FATAL: {DB_FILE} missing")
@@ -62,10 +75,14 @@ def main():
             "url":         canon(r["url"]),
             "keywords":    r.get("keywords") or "",
             "expire_date": r.get("expire_date"),
+            "total_comments_count": int(r.get("total_comments_count") or 0),
+            "status": "active",
+            "deleted_at": None,
         }
 
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
+    ensure_schema(conn)
     existing = {row["campaign_id"]: dict(row)
                 for row in conn.execute("SELECT * FROM campaigns_sync")}
 
@@ -76,16 +93,39 @@ def main():
         if cid not in existing:
             conn.execute("""
                 INSERT INTO campaigns_sync
-                  (campaign_id,portal_id,name,url,keywords,expire_date,synced_at,removed_at)
-                VALUES (?,?,?,?,?,?,?,NULL)
+                  (campaign_id,portal_id,name,url,keywords,expire_date,
+                   total_comments_count,status,deleted_at,synced_at,removed_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,NULL)
             """, (inc["campaign_id"], inc["portal_id"], inc["name"],
-                  inc["url"], inc["keywords"], inc["expire_date"], now))
+                  inc["url"], inc["keywords"], inc["expire_date"],
+                  inc["total_comments_count"], inc["status"], inc["deleted_at"], now))
             log_change(conn, cid, inc["portal_id"], "created", None,
                        inc["name"], now)
             added += 1
             continue
 
         cur = existing[cid]
+
+        # This query contains only Supabase-active, non-deleted campaigns.
+        # Persist that authoritative status even when no other fields changed.
+        conn.execute(
+            "UPDATE campaigns_sync SET status=?, deleted_at=NULL WHERE campaign_id=?",
+            ("active", cid),
+        )
+
+        # On the first Stage A observation for an existing campaign, seed the
+        # local count from Supabase. Once Stage A has a successful observation,
+        # SQLite owns the current count and must not be overwritten by this sync.
+        has_successful_observation = conn.execute(
+            "SELECT 1 FROM metrics_v2 WHERE campaign_id=? AND status='ok' LIMIT 1",
+            (cid,)
+        ).fetchone()
+        if not has_successful_observation:
+            conn.execute(
+                "UPDATE campaigns_sync SET total_comments_count=? WHERE campaign_id=?",
+                (inc["total_comments_count"], cid)
+            )
+
         diffs = []
         for f in ("name","keywords","url","expire_date","portal_id"):
             o = cur.get(f)
@@ -110,10 +150,10 @@ def main():
             conn.execute("""
                 UPDATE campaigns_sync
                    SET portal_id=?, name=?, url=?, keywords=?, expire_date=?,
-                       synced_at=?, removed_at=NULL
+                       status=?, deleted_at=NULL, synced_at=?, removed_at=NULL
                  WHERE campaign_id=?
             """, (inc["portal_id"], inc["name"], inc["url"], inc["keywords"],
-                  inc["expire_date"], now, cid))
+                  inc["expire_date"], inc["status"], now, cid))
             updated += 1
 
     for cid, cur in existing.items():
