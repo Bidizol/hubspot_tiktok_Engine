@@ -4,6 +4,7 @@ set -Eeuo pipefail
 ROOT="/home/pi/hubspot_tiktok"
 PYTHON="$ROOT/venv/bin/python3"
 RUNNER="$ROOT/stage_b_weekend/run_weekend.py"
+MODULE="stage_b_weekend.run_weekend"
 LOG="$ROOT/logs/stage_b_weekend_cron.log"
 STOP_AT="2026-12-14T10:00:00+02:00"
 
@@ -20,10 +21,10 @@ trap 'rm -f "$TEMP"' EXIT
 
 crontab -l > "$BACKUP" 2>/dev/null || : > "$BACKUP"
 
-python3 - "$BACKUP" "$TEMP" "$PYTHON" "$RUNNER" "$LOG" "$STOP_AT" <<'PY'
+python3 - "$BACKUP" "$TEMP" "$PYTHON" "$RUNNER" "$MODULE" "$LOG" "$STOP_AT" <<'PY'
 import sys
 
-backup, output, python, runner, log, stop_at = sys.argv[1:]
+backup, output, python, runner, module, log, stop_at = sys.argv[1:]
 with open(backup, encoding="utf-8") as stream:
     lines = stream.read().splitlines()
 
@@ -38,8 +39,8 @@ for line in lines:
 kept.extend([
     "",
     "# STAGE B WEEKEND COVERAGE TEST — auto-stops starting new runs at Monday 10:00 SAST",
-    f"2,12,22,32,42,52 * * * * {python} {runner} --once --stop-at {stop_at} >> {log} 2>&1",
-    f"30 10 14 12 * test \"$(date +\\%Y)\" = 2026 && {python} {runner} --final-report >> {log} 2>&1",
+    f"2,12,22,32,42,52 * * * * {python} -m {module} --once --stop-at {stop_at} >> {log} 2>&1",
+    f"30 10 14 12 * test \"$(date +\\%Y)\" = 2026 && {python} -m {module} --final-report >> {log} 2>&1",
 ])
 
 with open(output, "w", encoding="utf-8") as stream:
