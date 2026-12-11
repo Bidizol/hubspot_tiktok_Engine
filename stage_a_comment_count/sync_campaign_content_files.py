@@ -11,10 +11,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
-BASE_DIR = Path("/home/pi/hubspot_tiktok/stage_a_comment_count")
+BASE_DIR = Path(__file__).resolve().parent
 DB_FILE = BASE_DIR / "tiktok_metrics.db"
 LOCK_FILE = BASE_DIR / "sync.lock"
-CONTENT_DIR = Path("/home/pi/hubspot_tiktok/Content")
+CONTENT_DIR = BASE_DIR.parent / "Content"
 STATE_TABLE = "content_sync_state_v2"
 
 
