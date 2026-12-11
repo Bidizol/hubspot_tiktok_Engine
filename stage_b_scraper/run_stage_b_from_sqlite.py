@@ -83,27 +83,22 @@ def load_engine(data_dir: str | None = None):
     return module
 
 
-def require_schema(conn: sqlite3.Connection, migrate: bool = True) -> None:
+def require_schema(conn: sqlite3.Connection) -> None:
+    """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
         "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
+        "scraped_comment_count", "scrape_output_file",
     }
     missing = sorted(required - existing)
     if missing:
-        raise RuntimeError("campaigns_sync is missing required columns: " + ", ".join(missing))
-
-    # These fields are Stage B's durable link to the campaign JSON output.
-    migrations = {
-        "scraped_comment_count": "INTEGER",
-        "scrape_output_file": "TEXT",
-    }
-    if migrate:
-        for column, sql_type in migrations.items():
-            if column not in existing:
-                conn.execute(f"ALTER TABLE campaigns_sync ADD COLUMN {column} {sql_type}")
-        conn.commit()
+        raise RuntimeError(
+            "campaigns_sync is missing required columns: "
+            + ", ".join(missing)
+            + ". Run stage_a_comment_count/migrate_sqlite.py --db <database> --apply first."
+        )
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
@@ -112,7 +107,7 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str 
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
-           AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
+           AND lower(trim(COALESCE(status, ''))) = 'active'
     """
     if force_campaign_id:
         # Forced test mode is exclusive: never add unrelated pending campaigns.
@@ -301,7 +296,7 @@ def run(args) -> int:
                  WHERE scrape_status = 'processing'
                    AND removed_at IS NULL
                    AND deleted_at IS NULL
-                   AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
+                   AND lower(trim(COALESCE(status, ''))) = 'active'
                 """
             )
             conn.commit()
@@ -313,7 +308,7 @@ def run(args) -> int:
                  WHERE campaign_id = ?
                    AND removed_at IS NULL
                    AND deleted_at IS NULL
-                   AND (lower(trim(COALESCE(status, ''))) = 'active' OR trim(COALESCE(status, '')) = '')
+                   AND lower(trim(COALESCE(status, ''))) = 'active'
                 """,
                 (args.force_campaign_id,),
             ).fetchone()
