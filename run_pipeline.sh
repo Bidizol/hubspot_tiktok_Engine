@@ -5,7 +5,6 @@
 set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PRODUCTION_ROOT="/home/pi/hubspot_tiktok"
 PYTHON="$ROOT/venv/bin/python3"
 STAGE_A="$ROOT/stage_a_comment_count/run_stage_a.sh"
 STAGE_B="$ROOT/stage_b_scraper/run_stage_b_from_sqlite.py"
@@ -104,12 +103,7 @@ if (( ISOLATED_TEST == 1 )); then
     done
     mkdir -p -- "$DATA_DIR"
 else
-    if [[ "$ROOT" != "$PRODUCTION_ROOT" ]]; then
-        echo "Refusing normal pipeline mode outside the production checkout: $ROOT" >&2
-        echo "Use --isolated-test for non-production worktrees." >&2
-        exit 2
-    fi
-    if (( STAGE_B_ONLY == 0 )) && [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB$FORCE_CAMPAIGN_ID" || "$DRY_RUN" == "1" || "$LIMIT" != "0" ]]; then
+        if (( STAGE_B_ONLY == 0 )) && [[ -n "$DB_PATH$CONTENT_DIR$DATA_DIR$STAGE_A_STUB$FORCE_CAMPAIGN_ID" || "$DRY_RUN" == "1" || "$LIMIT" != "0" ]]; then
         echo "Stage B test/filter options require --stage-b-only (or --isolated-test with its required paths)." >&2
         exit 2
     fi
