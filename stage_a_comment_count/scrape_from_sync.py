@@ -82,6 +82,17 @@ def _read_stat(stats_v2, stats, key):
     return None
 
 
+def classify_comment_count_change(previous_count, current_count):
+    """Return (previous, delta, scrape_status) for Stage B scheduling."""
+    if previous_count is None:
+        return None, 0, "idle"
+    previous = int(previous_count)
+    delta = int(current_count) - previous
+    if delta == 0:
+        return previous, 0, "unchanged"
+    return previous, delta, "pending" if delta > 0 else "not_required"
+
+
 def fetch_public_metrics(session, url):
     """Return (metrics, error_code); comments are required for a successful scrape.
 
@@ -328,7 +339,10 @@ def main():
 
                     # Only comment-count increases create Stage B work.
                     old_count = target["total_comments_count"]
-                    if old_count is None:
+                    previous_count, delta, scrape_status = classify_comment_count_change(
+                        old_count, comment_count
+                    )
+                    if previous_count is None:
                         conn.execute("""
                             UPDATE campaigns_sync
                                SET total_comments_count=?,
@@ -341,9 +355,7 @@ def main():
                             f"    SQLITE PUBLIC COUNT INITIALIZED: "
                             f"NULL -> {comment_count}"
                         )
-                    elif int(old_count) != comment_count:
-                        delta = comment_count - int(old_count)
-                        scrape_status = "pending" if delta > 0 else "not_required"
+                    elif scrape_status != "unchanged":
                         conn.execute("""
                             UPDATE campaigns_sync
                                SET previous_total_comments_count=?,
