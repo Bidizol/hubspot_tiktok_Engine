@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""ISOLATED: sync active campaigns Supabase -> local SQLite COPY,
-and append every field-level change to campaign_changes.
-Writes ONLY to ./tiktok_metrics.db. Idempotent. Flock-guarded."""
+"""Sync active Supabase campaigns into the local Stage A SQLite database.
+Append field-level campaign changes. Idempotent and flock-guarded."""
 import os, re, sys, fcntl, sqlite3
 from datetime import datetime, timezone
 from dotenv import load_dotenv
@@ -39,17 +38,25 @@ def log_change(conn, campaign_id, portal_id, field, old, new, now):
         VALUES (?,?,?,?,?,?)
     """, (campaign_id, portal_id, field, old, new, now))
 
-def ensure_schema(conn):
-    """Add the current public comment count column if this database predates it."""
-    columns = {
-        row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
+def require_schema(conn):
+    """Validate the migrated Stage A schema; runtime stages never run DDL."""
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
+    required = {
+        "campaign_id", "portal_id", "name", "url", "keywords", "expire_date",
+        "total_comments_count", "status", "deleted_at", "synced_at", "removed_at",
     }
-    if "total_comments_count" not in columns:
-        conn.execute("""
-            ALTER TABLE campaigns_sync
-            ADD COLUMN total_comments_count INTEGER NOT NULL DEFAULT 0
-        """)
-        conn.commit()
+    missing = sorted(required - columns)
+    if missing:
+        raise RuntimeError(
+            "campaigns_sync schema is incomplete: " + ", ".join(missing)
+            + ". Run stage_a_comment_count/migrate_sqlite.py first."
+        )
+    for table in ("campaign_changes", "metrics_v2"):
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            raise RuntimeError(f"Required Stage A table is missing: {table}")
 
 
 def main():
@@ -82,7 +89,7 @@ def main():
 
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
-    ensure_schema(conn)
+    require_schema(conn)
     existing = {row["campaign_id"]: dict(row)
                 for row in conn.execute("SELECT * FROM campaigns_sync")}
 

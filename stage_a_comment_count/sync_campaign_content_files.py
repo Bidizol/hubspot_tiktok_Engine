@@ -37,7 +37,9 @@ def load_campaigns(conn):
     rows = conn.execute("""
         SELECT campaign_id, portal_id, name
         FROM campaigns_sync
-        WHERE removed_at IS NULL
+        WHERE lower(trim(COALESCE(status, ''))) = 'active'
+          AND deleted_at IS NULL
+          AND removed_at IS NULL
         ORDER BY portal_id, name, campaign_id
     """).fetchall()
 
@@ -69,7 +71,7 @@ def load_state(conn):
         (STATE_TABLE,),
     ).fetchone()
     if not exists:
-        return {}
+        fail("content_sync_state_v2 is missing; run the central SQLite migration first.")
     rows = conn.execute(
         f"SELECT campaign_id, portal_id, name, relative_path FROM {STATE_TABLE}"
     ).fetchall()
@@ -176,15 +178,12 @@ def sync(apply_changes):
                 return
 
             CONTENT_DIR.mkdir(parents=True, exist_ok=True)
-            conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS {STATE_TABLE} (
-                    campaign_id TEXT PRIMARY KEY,
-                    portal_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    relative_path TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
+            state_exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (STATE_TABLE,),
+            ).fetchone()
+            if not state_exists:
+                fail("content_sync_state_v2 is missing; run the central SQLite migration first.")
 
             # Apply planned filesystem operations.
             for action, campaign_id, source, target in actions:
