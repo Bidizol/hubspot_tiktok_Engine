@@ -25,9 +25,12 @@ def main():
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     rows = list(conn.execute("""
-        SELECT campaign_id, total_comments_count
+        SELECT campaign_id, total_comments_count,
+               total_likes_count, total_shared_count, total_saved_count
           FROM campaigns_sync
-         WHERE removed_at IS NULL
+         WHERE status = 'active'
+           AND removed_at IS NULL
+           AND deleted_at IS NULL
            AND total_comments_count IS NOT NULL
          ORDER BY portal_id, campaign_id
     """))
@@ -41,6 +44,18 @@ def main():
         {
             "campaign_id": row["campaign_id"],
             "total_comments_count": int(row["total_comments_count"]),
+            "total_likes_count": (
+                int(row["total_likes_count"])
+                if row["total_likes_count"] is not None else None
+            ),
+            "total_shared_count": (
+                int(row["total_shared_count"])
+                if row["total_shared_count"] is not None else None
+            ),
+            "total_saved_count": (
+                int(row["total_saved_count"])
+                if row["total_saved_count"] is not None else None
+            ),
         }
         for row in rows
     ]
