@@ -59,8 +59,7 @@ fi
     echo "[5/6] Sending portal reports"
     "$PYTHON" send_report_portal.py --email
 
-    echo "[6/6] Batch syncing public comment counts from SQLite to Supabase"
-    "$PYTHON" sync_public_counts.py
+    echo "[6/5] Supabase public-count publishing disabled for SQLite-only weekend run"
 
     echo "=== STAGE A COMPLETED: $(date -Iseconds) ==="
 
