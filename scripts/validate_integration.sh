@@ -10,23 +10,25 @@ if [[ ! -x "$PYTHON" ]]; then
 fi
 
 cd "$ROOT"
+export PYTHONPATH="$ROOT/stage_a_comment_count:$ROOT/stage_b_scraper:$ROOT/stage_cd_ingest${PYTHONPATH:+:$PYTHONPATH}"
 
 echo "=== Python syntax compilation ==="
 "$PYTHON" -m compileall -q stage_a_comment_count stage_b_scraper stage_cd_ingest
 
 echo
-echo "=== Unit test discovery ==="
-for test_dir in \
+echo "=== Test runner availability ==="
+if ! "$PYTHON" -m pytest --version; then
+    echo "pytest is required because the suite includes pytest-style tests and fixtures." >&2
+    echo "Install it in the project virtual environment, then rerun this script." >&2
+    exit 2
+fi
+
+echo
+echo "=== Complete unit test suite ==="
+"$PYTHON" -m pytest -v \
     stage_a_comment_count/tests \
     stage_b_scraper/tests \
     stage_cd_ingest/tests
-do
-    if [[ -d "$test_dir" ]]; then
-        echo
-        echo "--- $test_dir ---"
-        "$PYTHON" -m unittest discover -v -s "$test_dir" -p 'test_*.py'
-    fi
-done
 
 echo
 echo "=== INTEGRATION VALIDATION PASSED ==="
