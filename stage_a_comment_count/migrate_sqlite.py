@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Central, additive SQLite migration runner.
 
-Version 1 is the existing Stage A baseline. Version 2 adds the Stage B
-output fields and Stage C local lead-processing schema. Runtime stages must
-never execute DDL or change PRAGMA user_version.
+Version 1 is the existing campaign metadata baseline. Version 2 adds the
+Stage A tracking and engagement fields, Stage B output fields, and Stage C
+local lead-processing schema. Runtime stages must never execute DDL or change
+PRAGMA user_version.
 """
 
 from __future__ import annotations
