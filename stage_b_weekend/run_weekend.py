@@ -35,6 +35,8 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 DB_FILE = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONFIG_FILE = Path("/home/pi/.config/hubspot_tiktok/email.env")
 WEEKEND_DIR = ROOT / "stage_b_weekend"
