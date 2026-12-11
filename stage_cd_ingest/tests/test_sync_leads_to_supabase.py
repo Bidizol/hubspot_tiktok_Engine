@@ -109,18 +109,28 @@ class LeadSyncTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "test.db"
         conn = sqlite3.connect(self.db)
-        conn.execute("""
+        conn.executescript("""
             CREATE TABLE campaigns_sync (
                 campaign_id TEXT PRIMARY KEY, portal_id TEXT NOT NULL,
-                name TEXT NOT NULL, keywords TEXT, status TEXT,
-                deleted_at TEXT, removed_at TEXT, scrape_status TEXT,
-                scrape_output_file TEXT
-            )
+                name TEXT NOT NULL, url TEXT NOT NULL, keywords TEXT,
+                expire_date TEXT, status TEXT, deleted_at TEXT,
+                created_at TEXT, updated_at TEXT,
+                total_comments_count INTEGER NOT NULL DEFAULT 0,
+                synced_at TEXT NOT NULL, removed_at TEXT,
+                scrape_status TEXT, scrape_output_file TEXT
+            );
+            CREATE TABLE metrics_v2 (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL, url TEXT NOT NULL, status TEXT NOT NULL,
+                comment_count INTEGER, error TEXT
+            );
+            PRAGMA user_version = 1;
         """)
         conn.execute("""
             INSERT INTO campaigns_sync
-              (campaign_id, portal_id, name, status, deleted_at, removed_at)
-            VALUES ('campaign-1', 'portal-1', 'Test campaign', 'active', NULL, NULL)
+              (campaign_id, portal_id, name, url, status, synced_at, deleted_at, removed_at)
+            VALUES ('campaign-1', 'portal-1', 'Test campaign',
+                    'https://www.tiktok.com/@demo/video/1', 'active', 'now', NULL, NULL)
         """)
         conn.commit()
         conn.close()
