@@ -25,6 +25,8 @@ SENDER_PASSWORD = "rkzh evvv ssuz jqpu"
 RECIPIENT_EMAIL = "bidizola@gmail.com"
 
 def send_email(subject, body):
+    if not SENDER_PASSWORD:
+        raise RuntimeError("Email delivery is not configured; set SENDER_PASSWORD.")
     msg = MIMEMultipart()
     msg["From"] = SENDER_EMAIL
     msg["To"]   = RECIPIENT_EMAIL
