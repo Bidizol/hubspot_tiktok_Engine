@@ -171,6 +171,18 @@ def migrate(db_path: Path, apply: bool = False) -> int:
                 conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
             conn.execute(CREATE_CONTENT_STATE_SQL)
             conn.execute(CREATE_LEADS_SQL)
+            content_state_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
+            }
+            required_content_state = {
+                "campaign_id", "portal_id", "name", "relative_path", "updated_at",
+            }
+            missing_content_state = sorted(required_content_state - content_state_columns)
+            if missing_content_state:
+                raise RuntimeError(
+                    "content_sync_state_v2 schema is incomplete; missing: "
+                    + ", ".join(missing_content_state)
+                )
             for statement in INDEX_SQL:
                 conn.execute(statement)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_portal ON metrics_v2(portal_id, id)")
