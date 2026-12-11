@@ -8,7 +8,7 @@ from supabase import create_client
 
 load_dotenv()
 
-BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_FILE  = os.path.join(BASE_DIR, "tiktok_metrics.db")
 LOCK_FILE = os.path.join(BASE_DIR, "sync.lock")
 
