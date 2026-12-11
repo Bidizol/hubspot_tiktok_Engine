@@ -75,9 +75,21 @@ def render_batch(conn, campaign_id, changes):
     return "\n".join(lines)
 
 def send_email(subject, body):
-    sender    = os.environ.get("SENDER_EMAIL", "mandiyandiyakhonyana@gmail.com")
-    password  = os.environ.get("SENDER_PASSWORD", "rkzh evvv ssuz jqpu")
-    recipient = os.environ.get("RECIPIENT_EMAIL", "bidizola@gmail.com")
+    sender = os.environ.get("SENDER_EMAIL", "")
+    password = os.environ.get("SENDER_PASSWORD", "")
+    recipient = os.environ.get("RECIPIENT_EMAIL", "")
+    missing = [
+        name for name, value in (
+            ("SENDER_EMAIL", sender),
+            ("SENDER_PASSWORD", password),
+            ("RECIPIENT_EMAIL", recipient),
+        ) if not value
+    ]
+    if missing:
+        raise RuntimeError(
+            "Email delivery is not configured; missing environment variables: "
+            + ", ".join(missing)
+        )
     msg = MIMEMultipart()
     msg["From"] = sender; msg["To"] = recipient; msg["Subject"] = subject
     msg.attach(MIMEText(body, "plain"))
