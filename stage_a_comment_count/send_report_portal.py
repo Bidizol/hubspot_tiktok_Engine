@@ -17,7 +17,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from zoneinfo import ZoneInfo
 
-load_dotenv()
+load_dotenv("/home/pi/.config/hubspot_tiktok/email.env")
 
 BASE_DIR = "/home/pi/hubspot_tiktok/stage_a_comment_count"
 DB_FILE  = os.path.join(BASE_DIR, "tiktok_metrics.db")
