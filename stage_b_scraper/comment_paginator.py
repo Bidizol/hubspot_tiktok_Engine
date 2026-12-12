@@ -250,9 +250,20 @@ class CommentPaginator:
                 continue_pagination = has_more or bool(comments) or (
                     reported_total is not None and reported_total > cursor
                 )
-                # Fingerprint every returned item, including malformed/non-object
-                # entries, so terminal-page confirmation reflects the full payload.
-                page_fingerprint = tuple(repr(record) for record in comments)
+                if self.raw_collection:
+                    # Raw mode fingerprints every item, including malformed/non-object
+                    # entries, so terminal confirmation reflects the full payload.
+                    page_fingerprint = tuple(repr(record) for record in comments)
+                else:
+                    # Preserve the existing production-mode confirmation behaviour.
+                    page_fingerprint = tuple(
+                        (
+                            str(record.get("cid", "")),
+                            str(record.get("text", "")),
+                            str(record.get("create_time", "")),
+                        )
+                        for record in comments if isinstance(record, dict)
+                    )
 
                 if continue_pagination:
                     terminal_page_fingerprint = None
