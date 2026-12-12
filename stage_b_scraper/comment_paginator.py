@@ -142,7 +142,7 @@ class CommentPaginator:
 
     def run(
         self, *, initial_cursor: int = 0, mstoken: Any,
-        on_comment: Optional[Callable[[dict], Any]] = None,
+        on_comment: Optional[Callable[[Any], Any]] = None,
         on_batch: Optional[Callable[[dict], Any]] = None,
         on_malformed_comment: Optional[Callable[[Any, str], Any]] = None,
     ) -> PaginatorResult:
@@ -598,7 +598,7 @@ def paginate_comments(
     elapsed_timeout_seconds: int = DEFAULT_ELAPSED_TIMEOUT_SECONDS,
     terminal_confirmation_attempts: int = DEFAULT_TERMINAL_CONFIRMATION_ATTEMPTS,
     terminal_confirmation_interval_seconds: float = DEFAULT_TERMINAL_CONFIRMATION_INTERVAL_SECONDS,
-    initial_cursor: int = 0, on_comment: Optional[Callable[[dict], Any]] = None,
+    initial_cursor: int = 0, on_comment: Optional[Callable[[Any], Any]] = None,
     on_batch: Optional[Callable[[dict], Any]] = None,
     on_malformed_comment: Optional[Callable[[Any, str], Any]] = None,
     transport: Optional[HTTPTransport] = None, retry_budget: Any = None,
