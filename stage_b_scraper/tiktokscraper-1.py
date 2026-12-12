@@ -748,13 +748,14 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
                                 if recovered_cache:
 
-                                    recovered_comments = [
-
-                                        normalize_comment_record(video_id, item)
-
-                                        for item in recovered_cache.get("comments", [])
-
-                                    ]
+                                    recovered_items = recovered_cache.get("comments", [])
+    
+                                    recovered_comments = (
+                                        list(recovered_items) if raw_collection else [
+                                            normalize_comment_record(video_id, item)
+                                            for item in recovered_items
+                                        ]
+                                    )
 
                             except Exception as cache_error:
 
