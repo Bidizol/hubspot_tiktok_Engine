@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRAPER_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRAPER_DIR))
@@ -37,12 +38,17 @@ class WeekendRawCollectionTests(unittest.TestCase):
             max_comments=20,
             elapsed_timeout_seconds=10,
             terminal_confirmation_attempts=1,
-            terminal_confirmation_interval_seconds=0,
+            terminal_confirmation_interval_seconds=1,
             adapter=adapter,
             raw_collection=True,
         )
         retained = []
-        result = paginator.run(mstoken="test-token", on_comment=lambda item: retained.append(item) or True)
+        # Keep the production-positive interval valid without slowing this unit test.
+        with patch("comment_paginator.time.sleep"):
+            result = paginator.run(
+                mstoken="test-token",
+                on_comment=lambda item: retained.append(item) or True,
+            )
 
         self.assertEqual(result.outcome, PaginatorOutcome.COMPLETE)
         self.assertEqual(retained, records)
