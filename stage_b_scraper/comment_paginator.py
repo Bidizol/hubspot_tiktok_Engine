@@ -79,6 +79,7 @@ class CommentPaginator:
         terminal_confirmation_interval_seconds: float = DEFAULT_TERMINAL_CONFIRMATION_INTERVAL_SECONDS,
         transport: Optional[HTTPTransport] = None, retry_budget: Any = None,
         stop_event: Any = None, adapter: Optional[PlatformAdapter] = None,
+        raw_collection: bool = False,
     ):
         if isinstance(terminal_confirmation_attempts, bool) or not isinstance(terminal_confirmation_attempts, int):
             raise ValueError("terminal_confirmation_attempts must be an integer")
@@ -115,6 +116,9 @@ class CommentPaginator:
         self.transport = transport or HTTPTransport()
         self.retry_budget = retry_budget
         self.stop_event = stop_event
+        if not isinstance(raw_collection, bool):
+            raise ValueError("raw_collection must be a boolean")
+        self.raw_collection = raw_collection
         self.adapter = adapter or TikTokAdapter(
             transport=self.transport, video_id=self.video_id,
             run_id=self.run_id, retry_budget=self.retry_budget,
@@ -246,14 +250,9 @@ class CommentPaginator:
                 continue_pagination = has_more or bool(comments) or (
                     reported_total is not None and reported_total > cursor
                 )
-                page_fingerprint = tuple(
-                    (
-                        str(record.get("cid", "")),
-                        str(record.get("text", "")),
-                        str(record.get("create_time", "")),
-                    )
-                    for record in comments if isinstance(record, dict)
-                )
+                # Fingerprint every returned item, including malformed/non-object
+                # entries, so terminal-page confirmation reflects the full payload.
+                page_fingerprint = tuple(repr(record) for record in comments)
 
                 if continue_pagination:
                     terminal_page_fingerprint = None
@@ -314,6 +313,37 @@ class CommentPaginator:
                 malformed_count = 0
                 usable_comment_records = 0
                 for record in retained:
+                    if self.raw_collection:
+                        # Weekend collection mode: every item in TikTok's comments
+                        # array is passed to storage without content/schema/ID/dedupe rejection.
+                        usable_comment_records += 1
+                        if not isinstance(record, dict) or not self.adapter.has_comment_id(record):
+                            missing_id_count += 1
+                        try:
+                            callback_result = on_comment(record) if on_comment is not None else True
+                        except PaginationStop as stop:
+                            stop_reason = str(stop) or "caller_resource_limit_reached"
+                            if stop_reason == "keyboard_interrupt":
+                                return self._finish(
+                                    PaginatorOutcome.INTERRUPTED, PaginationState.INTERRUPTED,
+                                    stop_reason, malformed=malformed_records,
+                                )
+                            return self._finish(
+                                PaginatorOutcome.TRUNCATED_LIMIT, PaginationState.TRUNCATED_LIMIT,
+                                stop_reason, malformed=malformed_records,
+                            )
+                        except Exception as callback_error:
+                            return self._finish(
+                                PaginatorOutcome.FAILED_PERMANENT, PaginationState.FAILED_PERMANENT,
+                                "comment_callback_failed",
+                                self._error("RAW_RECORD_STORAGE_FAILED", type(callback_error).__name__),
+                                malformed_records,
+                            )
+                        if callback_result is False:
+                            duplicate_count += 1
+                        else:
+                            accepted += 1
+                        continue
                     if not isinstance(record, dict):
                         reason = "comment_record_not_object"
                         remember_malformed(record)
