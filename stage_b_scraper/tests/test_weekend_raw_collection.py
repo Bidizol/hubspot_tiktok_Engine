@@ -65,6 +65,8 @@ class WeekendRawCollectionTests(unittest.TestCase):
                 [{
                     "video_id": "123456",
                     "status": "completed",
+                    "collection_mode": "raw_no_dedupe",
+                    "raw_records_retained": 1,
                     "comments": [comment],
                 }],
                 Path(directory),
@@ -72,7 +74,11 @@ class WeekendRawCollectionTests(unittest.TestCase):
             )
             with open(outputs["json_path"], encoding="utf-8") as stream:
                 exported = json.load(stream)
+            with open(outputs["summary_path"], encoding="utf-8") as stream:
+                summary = json.load(stream)
         self.assertEqual(exported["comments"][0]["raw_record"], raw_payload)
+        self.assertEqual(summary["total_raw_records_retained"], 1)
+        self.assertEqual(summary["collection_modes"], ["raw_no_dedupe"])
 
 
 if __name__ == "__main__":
