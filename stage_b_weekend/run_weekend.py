@@ -83,14 +83,14 @@ def safe_int(value, default=0):
         return default
 
 
-def calculate_coverage(unique_comments: int, public_count):
+def calculate_coverage(raw_records_retained: int, public_count):
     if public_count is None:
         return None, None
     public = safe_int(public_count, -1)
     if public <= 0:
         return None, None
-    unique = max(0, safe_int(unique_comments, 0))
-    return round((unique / public) * 100.0, 2), public - unique
+    retained = max(0, safe_int(raw_records_retained, 0))
+    return round((retained / public) * 100.0, 2), public - retained
 
 
 def parse_page_event(message: str):
@@ -261,13 +261,14 @@ def read_metric_records():
 
 
 def aggregate_rows(rows: list[dict]) -> dict:
+    # Historical deduplicated observations must never be mixed with raw mode.
+    rows = [r for r in rows if r.get("collection_mode") == "raw_no_dedupe"]
     measured = [r for r in rows if r.get("coverage_pct") is not None]
     total_public = sum(safe_int(r.get("public_count"), 0) for r in measured)
-    total_unique = sum(safe_int(r.get("unique_comments"), 0) for r in measured)
+    total_raw = sum(safe_int(r.get("raw_records_retained"), 0) for r in measured)
     total_records = sum(safe_int(r.get("records_received"), 0) for r in rows)
-    total_duplicates = sum(safe_int(r.get("duplicates_skipped"), 0) for r in rows)
     cursor_measured = [r for r in rows if r.get("cursor_consistent") is not None]
-    weighted_coverage = round(total_unique / total_public * 100.0, 2) if total_public else None
+    weighted_coverage = round(total_raw / total_public * 100.0, 2) if total_public else None
     return {
         "campaign_observations": len(rows),
         "measured_observations": len(measured),
@@ -276,12 +277,10 @@ def aggregate_rows(rows: list[dict]) -> dict:
         "observations_at_least_90": sum(1 for r in measured if r["coverage_pct"] >= 90),
         "observations_at_least_85": sum(1 for r in measured if r["coverage_pct"] >= 85),
         "observations_below_85": sum(1 for r in measured if r["coverage_pct"] < 85),
-        "total_unique_comments": total_unique,
+        "total_raw_records_retained": total_raw,
         "total_public_count_reference": total_public,
-        "total_deviation": total_public - total_unique,
+        "total_deviation": total_public - total_raw,
         "total_records_received": total_records,
-        "total_duplicates_skipped": total_duplicates,
-        "duplicate_rate_pct": round(total_duplicates / total_records * 100.0, 2) if total_records else None,
         "cursor_observations": len(cursor_measured),
         "cursor_consistent_observations": sum(1 for r in cursor_measured if r["cursor_consistent"]),
         "cursor_consistency_pct": round(
@@ -320,14 +319,13 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
         f"At least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
         f"At least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
         f"Below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
-        f"Unique comments collected: {stats['total_unique_comments']:,}",
+        f"Raw comment records retained (duplicates included): {stats['total_raw_records_retained']:,}",
         f"Public-count reference total: {stats['total_public_count_reference']:,}",
         f"Sum of per-run deviations (reference minus collected): {stats['total_deviation']:+,}",
         "",
         "PAGINATION SUMMARY",
         f"Records received across pages: {stats['total_records_received']:,}",
-        f"Duplicate comments skipped: {stats['total_duplicates_skipped']:,}",
-        f"Duplicate rate: {format_coverage(stats['duplicate_rate_pct'])}",
+        "Duplicate-based filtering: disabled in raw collection mode",
         f"Cursor-consistent campaigns: {stats['cursor_consistent_observations']}/{stats['cursor_observations']}",
         f"Cursor consistency rate: {format_coverage(stats['cursor_consistency_pct'])}",
         "",
@@ -337,7 +335,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
     for index, row in enumerate(rows, start=1):
         public = row.get("public_count")
         public_text = "unknown" if public is None else str(safe_int(public, 0))
-        unique = safe_int(row.get("unique_comments"), 0)
+        retained = safe_int(row.get("raw_records_retained"), 0)
         deviation = row.get("deviation")
         deviation_text = "n/a" if deviation is None else f"{safe_int(deviation):+d}"
         cursor_text = (
@@ -348,8 +346,8 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
             "",
             f"{index:02d}/{total_campaigns:02d}  {row.get('name') or 'Unnamed campaign'}",
             f"Portal: {row.get('portal_id')} | Status: {row.get('status')}",
-            f"Unique/public comments: {unique}/{public_text} | Coverage: {format_coverage(row.get('coverage_pct'))} | Deviation: {deviation_text}",
-            f"Pages: {safe_int(row.get('pages'))} | Duplicates skipped: {safe_int(row.get('duplicates_skipped'))} | Cursor: {cursor_text}",
+            f"Raw records retained/public reference: {retained}/{public_text} | Observed ratio: {format_coverage(row.get('coverage_pct'))} | Deviation: {deviation_text}",
+            f"Pages: {safe_int(row.get('pages'))} | Missing IDs: {safe_int(row.get('missing_comment_ids'))} | Cursor: {cursor_text}",
             f"Pagination: {row.get('pagination_outcome') or 'unknown'} | Cap risk: {'YES' if row.get('limit_may_have_truncated') else 'no'} | Duration: {safe_int(row.get('duration_seconds'))} seconds",
         ])
         if row.get("stop_reason") and row.get("status") != "completed":
@@ -362,7 +360,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
     lines.extend([
         "",
         "INTERPRETATION",
-        "Coverage is unique comments collected divided by the last public-count value stored in SQLite.",
+        "Observed ratio is raw records retained divided by the last public-count value stored in SQLite; duplicates are included.",
         "Stage A is paused during this test, so the public-count reference is not refreshed between runs.",
         "Coverage is an observed comparison, not proof of ground-truth completeness. Count changes during the weekend can affect the deviation.",
         "Raw comment exports and per-video caches are temporary and are deleted after metrics are recorded.",
@@ -444,7 +442,8 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
         video_id, author = parse_video_target(base["url"])
     except Exception as error:
         return {
-            **base, "status": "failed", "unique_comments": 0, "records_received": 0,
+            **base, "status": "failed", "collection_mode": "raw_no_dedupe",
+            "raw_records_retained": 0, "records_received": 0,
             "duplicates_skipped": 0, "pages": 0, "coverage_pct": None, "deviation": None,
             "pagination_outcome": "NOT_STARTED", "stop_reason": f"invalid_campaign_url:{type(error).__name__}",
             "cursor_consistent": None, "duration_seconds": round(time.monotonic() - started, 3),
@@ -466,6 +465,7 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             [(video_id, author)],
             max_workers=1,
             run_id=f"weekend_{run_id}_{uuid.uuid4().hex[:8]}",
+            raw_collection=True,
         )
         outputs = result.get("outputs") or {}
         output_dir = outputs.get("output_dir")
@@ -475,8 +475,8 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
         video_result = video_results[0]
         pagination_metrics = video_result.get("pagination_metrics") or {}
         pagination = analyse_pagination(page_capture.events, pagination_metrics)
-        unique_comments = safe_int(video_result.get("total_comments"), 0)
-        coverage, deviation = calculate_coverage(unique_comments, public_count)
+        raw_records_retained = safe_int(video_result.get("total_comments"), 0)
+        coverage, deviation = calculate_coverage(raw_records_retained, public_count)
         records_received = safe_int(video_result.get("records_received"), pagination["page_records_received"])
         duplicates = safe_int(video_result.get("duplicates_skipped"), pagination["page_duplicates"])
         status = str(video_result.get("status") or "unknown")
@@ -486,10 +486,10 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             **base,
             "video_id": video_id,
             "status": status,
-            "unique_comments": unique_comments,
+            "collection_mode": "raw_no_dedupe",
+            "raw_records_retained": raw_records_retained,
             "records_received": records_received,
-            "duplicates_skipped": duplicates,
-            "duplicate_rate_pct": round(duplicates / records_received * 100.0, 2) if records_received else None,
+            "duplicates_skipped": 0,
             "pages": pagination["pages"],
             "coverage_pct": coverage,
             "deviation": deviation,
@@ -518,8 +518,9 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
     except Exception as error:
         coverage, deviation = calculate_coverage(0, public_count)
         return {
-            **base, "video_id": video_id, "status": "failed", "unique_comments": 0,
-            "records_received": 0, "duplicates_skipped": 0, "pages": len(page_capture.events),
+            **base, "video_id": video_id, "status": "failed", "collection_mode": "raw_no_dedupe",
+            "raw_records_retained": 0, "records_received": 0, "duplicates_skipped": 0,
+            "pages": len(page_capture.events),
             "coverage_pct": coverage, "deviation": deviation, "pagination_outcome": "FAILED",
             "stop_reason": f"{type(error).__name__}:{str(error)[:250]}",
             "cursor_consistent": None, "duration_seconds": round(time.monotonic() - started, 3),
@@ -595,10 +596,10 @@ def run_once(stop_at: datetime, no_jitter: bool = False, dry_run: bool = False) 
                     **row,
                 })
                 print(
-                    f"  result={row.get('status')} collected={row.get('unique_comments')} "
+                    f"  result={row.get('status')} raw_records_retained={row.get('raw_records_retained')} "
                     f"public_reference={row.get('public_count')} "
                     f"coverage={format_coverage(row.get('coverage_pct'))} "
-                    f"pages={row.get('pages')} duplicates={row.get('duplicates_skipped')} "
+                    f"pages={row.get('pages')} missing_ids={row.get('missing_comment_ids')} "
                     f"cursor_consistent={row.get('cursor_consistent')}"
                 )
                 if local_now() >= stop_at:
@@ -653,7 +654,9 @@ def run_once(stop_at: datetime, no_jitter: bool = False, dry_run: bool = False) 
 
 
 def build_final_report() -> tuple[str, str]:
-    rows = read_metric_records()
+    all_rows = read_metric_records()
+    historical_rows = [r for r in all_rows if r.get("collection_mode") != "raw_no_dedupe"]
+    rows = [r for r in all_rows if r.get("collection_mode") == "raw_no_dedupe"]
     stats = aggregate_rows(rows)
     by_campaign = defaultdict(list)
     by_portal = defaultdict(list)
@@ -674,8 +677,9 @@ def build_final_report() -> tuple[str, str]:
         "Test window: Friday 11 December 2026 through Monday 14 December 2026, 10:00 SAST.",
         f"Report generated: {local_now().isoformat()}",
         f"Run IDs represented in campaign observations: {len(run_ids)}",
-        f"Campaign scrape observations: {len(rows)}",
-        f"Distinct campaigns observed: {len(by_campaign)}",
+        f"Raw-mode campaign observations: {len(rows)}",
+        f"Historical deduplicated observations excluded from raw totals: {len(historical_rows)}",
+        f"Distinct campaigns observed in raw mode: {len(by_campaign)}",
         "",
         "OVERALL COVERAGE",
         f"Weighted observed coverage: {format_coverage(stats['weighted_coverage_pct'])}",
@@ -683,14 +687,13 @@ def build_final_report() -> tuple[str, str]:
         f"Observations at least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
         f"Observations at least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
         f"Observations below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
-        f"Per-run unique comments collected (summed across observations): {stats['total_unique_comments']:,}",
+        f"Raw comment records retained (duplicates included): {stats['total_raw_records_retained']:,}",
         f"Public-count reference sum across observations: {stats['total_public_count_reference']:,}",
         f"Net deviation (reference minus collected): {stats['total_deviation']:+,}",
         "",
-        "PAGINATION AND DUPLICATION",
-        f"Records received: {stats['total_records_received']:,}",
-        f"Duplicate comments skipped: {stats['total_duplicates_skipped']:,}",
-        f"Duplicate rate: {format_coverage(stats['duplicate_rate_pct'])}",
+        "PAGINATION AND COLLECTION",
+        f"Records received from API pages: {stats['total_records_received']:,}",
+        "Duplicate-based filtering: disabled; repeated records are retained",
         f"Cursor consistency: {stats['cursor_consistent_observations']}/{stats['cursor_observations']} "
         f"({format_coverage(stats['cursor_consistency_pct'])})",
         f"Completed campaign scrapes: {stats['completed_campaign_scrapes']}",
@@ -739,7 +742,8 @@ def build_final_report() -> tuple[str, str]:
     lines.extend([
         "",
         "DEVIATION AND ACCURACY NOTES",
-        "Each campaign-run observation compares unique comments collected with the most recently stored public comment count.",
+        "Each raw-mode observation compares raw records retained, including duplicates, with the most recently stored public comment count.",
+        "Historical deduplicated-mode observations are excluded from raw-mode totals and campaign comparisons.",
         "Stage A was paused, so public-count references were not refreshed during this test window.",
         "Repeated observations are not independent ground-truth samples; comments and public counts can change between runs.",
         "Coverage above 100% is possible when comments arrive after the reference count was captured or the reference is stale.",
