@@ -39,8 +39,8 @@ for line in lines:
 kept.extend([
     "",
     "# STAGE B WEEKEND COVERAGE TEST — auto-stops starting new runs at Monday 10:00 SAST",
-    f"2,12,22,32,42,52 * * * * {python} -m {module} --once --stop-at {stop_at} >> {log} 2>&1",
-    f"30 10 14 12 * test \"$(date +\\%Y)\" = 2026 && {python} -m {module} --final-report >> {log} 2>&1",
+    f"2,12,22,32,42,52 * * * * cd /home/pi/hubspot_tiktok && {python} -m {module} --once --stop-at {stop_at} >> {log} 2>&1",
+    f"30 10 14 12 * test \"$(date +\\%Y)\" = 2026 && cd /home/pi/hubspot_tiktok && {python} -m {module} --final-report >> {log} 2>&1",
 ])
 
 with open(output, "w", encoding="utf-8") as stream:
