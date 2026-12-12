@@ -102,7 +102,9 @@ def write_run_outputs(results: list[dict], output_root: Path, *, run_id: str | N
                 raise ValueError("comment video identity does not match its video result")
             if not isinstance(comment.get("text"), str):
                 raise ValueError("normalized comment text must be a string")
-            comments.append(comment)
+            if comment.get("raw_collection_record") is True and "raw_record" not in comment:
+                raise ValueError("raw collection record is missing its original payload")
+            comments.append(_json_safe(comment))
         video_summaries.append({
             key: result.get(key) for key in (
                 "video_id", "author", "worker_id", "run_id", "status", "stop_reason",
