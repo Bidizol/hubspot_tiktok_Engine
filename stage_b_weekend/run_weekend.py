@@ -301,7 +301,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
     subject_coverage = format_coverage(stats["weighted_coverage_pct"])
     subject = (
         f"Stage B Weekend — {len(rows)} campaign scrapes, "
-        f"{subject_coverage} observed coverage"
+        f"{subject_coverage} raw-record/reference ratio"
     )
     lines = [
         "STAGE B WEEKEND SCRAPE — RUN COMPLETED",
@@ -313,12 +313,12 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
         f"Completed: {stats['completed_campaign_scrapes']}",
         f"Incomplete/failed: {stats['incomplete_campaign_scrapes']}",
         "",
-        "COVERAGE SUMMARY",
-        f"Weighted observed coverage: {subject_coverage}",
-        f"Mean campaign coverage: {format_coverage(stats['mean_campaign_coverage_pct'])}",
-        f"At least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
-        f"At least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
-        f"Below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
+        "RAW RECORDS VS PUBLIC REFERENCE",
+        f"Weighted raw-record/reference ratio: {subject_coverage}",
+        f"Mean campaign-run ratio: {format_coverage(stats['mean_campaign_coverage_pct'])}",
+        f"Ratio at least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
+        f"Ratio at least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
+        f"Ratio below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
         f"Raw comment records retained (duplicates included): {stats['total_raw_records_retained']:,}",
         f"Public-count reference total: {stats['total_public_count_reference']:,}",
         f"Sum of per-run deviations (reference minus collected): {stats['total_deviation']:+,}",
@@ -362,7 +362,7 @@ def build_run_email(run_id: str, started_at: str, finished_at: str, rows: list[d
         "INTERPRETATION",
         "Observed ratio is raw records retained divided by the last public-count value stored in SQLite; duplicates are included.",
         "Stage A is paused during this test, so the public-count reference is not refreshed between runs.",
-        "Coverage is an observed comparison, not proof of ground-truth completeness. Count changes during the weekend can affect the deviation.",
+        "The ratio is an observed comparison, not proof of ground-truth completeness. Count changes during the weekend can affect the deviation.",
         "Raw comment exports and per-video caches are temporary and are deleted after metrics are recorded.",
     ])
     return subject, "\n".join(lines)
@@ -478,7 +478,6 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
         raw_records_retained = safe_int(video_result.get("total_comments"), 0)
         coverage, deviation = calculate_coverage(raw_records_retained, public_count)
         records_received = safe_int(video_result.get("records_received"), pagination["page_records_received"])
-        duplicates = safe_int(video_result.get("duplicates_skipped"), pagination["page_duplicates"])
         status = str(video_result.get("status") or "unknown")
         if result.get("interrupted") and status == "completed":
             status = "partial"
@@ -669,7 +668,7 @@ def build_final_report() -> tuple[str, str]:
 
     subject = (
         f"Stage B Weekend FINAL — {len(run_ids)} runs, "
-        f"{format_coverage(stats['weighted_coverage_pct'])} observed coverage"
+        f"{format_coverage(stats['weighted_coverage_pct'])} raw-record/reference ratio"
     )
     lines = [
         "STAGE B WEEKEND — FINAL SCRAPER COVERAGE REPORT",
@@ -682,7 +681,7 @@ def build_final_report() -> tuple[str, str]:
         f"Distinct campaigns observed in raw mode: {len(by_campaign)}",
         "",
         "OVERALL COVERAGE",
-        f"Weighted observed coverage: {format_coverage(stats['weighted_coverage_pct'])}",
+        f"Weighted raw-record/reference ratio: {format_coverage(stats['weighted_coverage_pct'])}",
         f"Mean campaign-run coverage: {format_coverage(stats['mean_campaign_coverage_pct'])}",
         f"Observations at least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
         f"Observations at least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
@@ -700,8 +699,8 @@ def build_final_report() -> tuple[str, str]:
         f"Incomplete/failed campaign scrapes: {stats['incomplete_campaign_scrapes']}",
         f"Potential comment/page-cap-limited observations: {stats['cap_limited_observations']}",
         "",
-        "PER-CAMPAIGN RESULTS",
-        "Portal | Campaign | Runs | Mean coverage | Min | Max | Mean deviation | Completed | Cursor consistent",
+        "PER-CAMPAIGN RAW-RECORD RATIOS",
+        "Portal | Campaign | Runs | Mean ratio | Min | Max | Mean deviation | Completed | Cursor consistent",
     ]
     campaign_summaries = []
     for campaign_key, observations in by_campaign.items():
@@ -729,7 +728,7 @@ def build_final_report() -> tuple[str, str]:
             f"{deviation_text} | {completed}/{count} | {cursor_ok}/{cursor_total}"
         )
 
-    lines.extend(["", "PER-PORTAL RESULTS", "Portal | Observations | Mean coverage | At least 90% | Below 85%"])
+    lines.extend(["", "PER-PORTAL RAW-RECORD RATIOS", "Portal | Observations | Mean ratio | At least 90% | Below 85%"])
     for portal, observations in sorted(by_portal.items()):
         measured = [r["coverage_pct"] for r in observations if r.get("coverage_pct") is not None]
         lines.append(
@@ -746,7 +745,7 @@ def build_final_report() -> tuple[str, str]:
         "Historical deduplicated-mode observations are excluded from raw-mode totals and campaign comparisons.",
         "Stage A was paused, so public-count references were not refreshed during this test window.",
         "Repeated observations are not independent ground-truth samples; comments and public counts can change between runs.",
-        "Coverage above 100% is possible when comments arrive after the reference count was captured or the reference is stale.",
+        "Ratios above 100% are possible when comments arrive after the reference count was captured or the reference is stale.",
         "The report measures scraper retrieval against the stored reference, not the absolute number of comments visible to every TikTok user.",
         "",
         "RAW DATA RETENTION",
