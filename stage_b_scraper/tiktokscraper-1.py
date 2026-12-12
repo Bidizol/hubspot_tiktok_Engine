@@ -1633,6 +1633,10 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         "total_comments": len(all_comments),
 
+        "raw_records_retained": len(all_comments) if raw_collection else None,
+
+        "collection_mode": "raw_no_dedupe" if raw_collection else "normalized_deduplicated",
+
         "total_batches": total_batches,
 
         "tokens_used": getattr(token_manager, "total_tokens_used", 0),
@@ -1647,9 +1651,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         "records_received": pagination_result.metadata.records_received if pagination_result else 0,
 
-        "valid_comments": pagination_result.metadata.valid_comments_extracted if pagination_result else 0,
+        "valid_comments": None if raw_collection else (pagination_result.metadata.valid_comments_extracted if pagination_result else 0),
 
-        "new_comments": pagination_result.metadata.valid_comments_extracted if pagination_result else 0,
+        "new_comments": None if raw_collection else (pagination_result.metadata.valid_comments_extracted if pagination_result else 0),
 
         "status": "completed" if naturally_completed else "partial",
 
