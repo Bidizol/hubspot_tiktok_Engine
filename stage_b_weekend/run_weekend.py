@@ -597,7 +597,7 @@ def run_once(stop_at: datetime, no_jitter: bool = False, dry_run: bool = False) 
                 print(
                     f"  result={row.get('status')} raw_records_retained={row.get('raw_records_retained')} "
                     f"public_reference={row.get('public_count')} "
-                    f"coverage={format_coverage(row.get('coverage_pct'))} "
+                    f"raw_record_ratio={format_coverage(row.get('coverage_pct'))} "
                     f"pages={row.get('pages')} missing_ids={row.get('missing_comment_ids')} "
                     f"cursor_consistent={row.get('cursor_consistent')}"
                 )
@@ -671,7 +671,7 @@ def build_final_report() -> tuple[str, str]:
         f"{format_coverage(stats['weighted_coverage_pct'])} raw-record/reference ratio"
     )
     lines = [
-        "STAGE B WEEKEND — FINAL SCRAPER COVERAGE REPORT",
+        "STAGE B WEEKEND — FINAL RAW COLLECTION REPORT",
         "",
         "Test window: Friday 11 December 2026 through Monday 14 December 2026, 10:00 SAST.",
         f"Report generated: {local_now().isoformat()}",
@@ -680,12 +680,12 @@ def build_final_report() -> tuple[str, str]:
         f"Historical deduplicated observations excluded from raw totals: {len(historical_rows)}",
         f"Distinct campaigns observed in raw mode: {len(by_campaign)}",
         "",
-        "OVERALL COVERAGE",
+        "OVERALL RAW-RECORD RATIO",
         f"Weighted raw-record/reference ratio: {format_coverage(stats['weighted_coverage_pct'])}",
-        f"Mean campaign-run coverage: {format_coverage(stats['mean_campaign_coverage_pct'])}",
-        f"Observations at least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
-        f"Observations at least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
-        f"Observations below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
+        f"Mean campaign-run ratio: {format_coverage(stats['mean_campaign_coverage_pct'])}",
+        f"Observations with ratio at least 90%: {stats['observations_at_least_90']}/{stats['measured_observations']}",
+        f"Observations with ratio at least 85%: {stats['observations_at_least_85']}/{stats['measured_observations']}",
+        f"Observations with ratio below 85%: {stats['observations_below_85']}/{stats['measured_observations']}",
         f"Raw comment records retained (duplicates included): {stats['total_raw_records_retained']:,}",
         f"Public-count reference sum across observations: {stats['total_public_count_reference']:,}",
         f"Net deviation (reference minus collected): {stats['total_deviation']:+,}",
