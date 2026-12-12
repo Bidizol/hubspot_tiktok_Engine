@@ -108,6 +108,7 @@ def write_run_outputs(results: list[dict], output_root: Path, *, run_id: str | N
         video_summaries.append({
             key: result.get(key) for key in (
                 "video_id", "author", "worker_id", "run_id", "status", "stop_reason",
+                "collection_mode", "raw_records_retained",
                 "total_comments", "total_batches", "records_received", "valid_comments", "new_comments",
                 "duplicates_skipped", "invalid_missing_ids", "normalization_anomalies",
                 "error_code", "error_type", "cache_recovery_error",
@@ -123,6 +124,8 @@ def write_run_outputs(results: list[dict], output_root: Path, *, run_id: str | N
         "completed_videos": sum(1 for item in video_summaries if item.get("status") == "completed"),
         "partial_videos": sum(1 for item in video_summaries if item.get("status") != "completed"),
         "total_comments": len(comments),
+        "total_raw_records_retained": sum(int(item.get("raw_records_retained") or 0) for item in video_summaries),
+        "collection_modes": sorted({str(item.get("collection_mode")) for item in video_summaries if item.get("collection_mode")}),
         "valid_comments": sum(int(item.get("valid_comments") or 0) for item in video_summaries),
         "new_comments": sum(int(item.get("new_comments") or 0) for item in video_summaries),
         "records_received": sum(int(item.get("records_received") or 0) for item in video_summaries),
