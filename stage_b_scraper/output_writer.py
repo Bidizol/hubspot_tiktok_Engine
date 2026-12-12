@@ -104,7 +104,7 @@ def write_run_outputs(results: list[dict], output_root: Path, *, run_id: str | N
                 raise ValueError("normalized comment text must be a string")
             if comment.get("raw_collection_record") is True and "raw_record" not in comment:
                 raise ValueError("raw collection record is missing its original payload")
-            comments.append(_json_safe(comment))
+            comments.append(_json_safe(comment) if comment.get("raw_collection_record") is True else comment)
         video_summaries.append({
             key: result.get(key) for key in (
                 "video_id", "author", "worker_id", "run_id", "status", "stop_reason",
