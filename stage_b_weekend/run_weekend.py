@@ -50,6 +50,7 @@ DEFAULT_STOP_AT = "2026-12-14T10:00:00+02:00"
 MAX_COMMENTS_HARD_LIMIT = 25_000  # Existing paginator: 500 batches x 50 comments/page
 DEFAULT_MINIMUM_COMMENT_LIMIT = 10_000
 JITTER_MAX_SECONDS = 120
+TEST_VIDEO_ID = "7687260350688857377"
 
 PAGE_RE = re.compile(
     r"Pagination page received: video_id=(?P<video_id>\S+) "
@@ -227,9 +228,15 @@ def load_active_campaigns(conn):
         WHERE cs.removed_at IS NULL
           AND cs.deleted_at IS NULL
           AND lower(trim(COALESCE(cs.status, ''))) = 'active'
+          AND instr(cs.url, '/video/' || ?) > 0
         ORDER BY cs.portal_id, cs.name, cs.campaign_id
-        """
+        """,
+        (TEST_VIDEO_ID,),
     ).fetchall()
+    if len(rows) > 1:
+        raise RuntimeError(
+            f"Expected one active campaign for test video {TEST_VIDEO_ID}, found {len(rows)}; refusing to scrape."
+        )
     return [dict(row) for row in rows]
 
 
