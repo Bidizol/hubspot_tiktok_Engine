@@ -522,13 +522,17 @@ def export_run_results(results: list, run_id: str | None = None, run_metadata: d
 
 
 
-def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None) -> dict:
+def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False) -> dict:
 
     """Run bounded video work and persist structured operational telemetry."""
 
     if not isinstance(video_jobs, list):
 
         raise TypeError("video_jobs must be a list")
+
+    if not isinstance(raw_collection, bool):
+
+        raise ValueError("raw_collection must be a boolean")
 
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or not 1 <= max_workers <= 16:
 
@@ -702,7 +706,7 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
                             scrape_video_comments, video_id, author, index + 1,
 
-                            run_id, run_control, monitor,
+                            run_id, run_control, monitor, raw_collection,
 
                         )
 
@@ -744,13 +748,14 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
                                 if recovered_cache:
 
-                                    recovered_comments = [
-
-                                        normalize_comment_record(video_id, item)
-
-                                        for item in recovered_cache.get("comments", [])
-
-                                    ]
+                                    recovered_items = recovered_cache.get("comments", [])
+    
+                                    recovered_comments = (
+                                        list(recovered_items) if raw_collection else [
+                                            normalize_comment_record(video_id, item)
+                                            for item in recovered_items
+                                        ]
+                                    )
 
                             except Exception as cache_error:
 
@@ -995,6 +1000,7 @@ def scrape_video_comments(
     run_id: str | None = None, run_control: RunControl | None = None,
 
     monitor: DiagnosticsRecorder | None = None,
+    raw_collection: bool = False,
 
 ) -> dict:
 
@@ -1016,7 +1022,7 @@ def scrape_video_comments(
 
                 video_id, video_author, worker_id, run_id=run_id,
 
-                run_control=run_control,
+                run_control=run_control, raw_collection=raw_collection,
 
             )
 
@@ -1078,7 +1084,7 @@ def scrape_video_comments(
 
 
 
-def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: int, run_id: str | None = None, run_control: RunControl | None = None) -> dict:
+def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: int, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False) -> dict:
 
     """Scrape one video while holding its cross-process checkpoint lease."""
 
@@ -1174,7 +1180,8 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
-    cached = load_cache(worker_id, video_id)
+    # Weekend raw mode starts from a fresh isolated cache, never a historical deduplicated checkpoint.
+    cached = None if raw_collection else load_cache(worker_id, video_id)
 
     if cached and cached.get("is_complete", False):
 
@@ -1362,6 +1369,38 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
             raise PaginationStop(run_control.stop_reason or "run_stop_requested")
 
+        if raw_collection:
+            # Store every API item verbatim; these standard fields only form a
+            # tolerant envelope for the existing export writer.
+            if isinstance(comment, dict):
+                raw_id = comment.get("cid")
+                raw_text = comment.get("text")
+                normalized = {
+                    "platform": "tiktok",
+                    "video_id": str(video_id),
+                    "comment_id": str(raw_id) if raw_id not in (None, "") else None,
+                    "text": raw_text if isinstance(raw_text, str) else (
+                        str(raw_text) if isinstance(raw_text, (int, float)) and not isinstance(raw_text, bool) else ""
+                    ),
+                    "raw_record": comment,
+                    "raw_collection_record": True,
+                }
+            else:
+                normalized = {
+                    "platform": "tiktok",
+                    "video_id": str(video_id),
+                    "comment_id": None,
+                    "text": "",
+                    "raw_record": comment,
+                    "raw_collection_record": True,
+                }
+            if normalized["comment_id"] is None:
+                invalid_missing_ids += 1
+            if not run_control.reserve_comments(1):
+                raise PaginationStop(run_control.stop_reason or "run_comment_capacity_reached")
+            all_comments.append(normalized)
+            return True
+
         if not isinstance(comment, dict):
 
             invalid_missing_ids += 1
@@ -1498,6 +1537,8 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
             adapter=platform_adapter,
 
+            raw_collection=raw_collection,
+
         )
 
         pagination_result = paginator.run(
@@ -1592,6 +1633,10 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         "total_comments": len(all_comments),
 
+        "raw_records_retained": len(all_comments) if raw_collection else None,
+
+        "collection_mode": "raw_no_dedupe" if raw_collection else "normalized_deduplicated",
+
         "total_batches": total_batches,
 
         "tokens_used": getattr(token_manager, "total_tokens_used", 0),
@@ -1606,9 +1651,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         "records_received": pagination_result.metadata.records_received if pagination_result else 0,
 
-        "valid_comments": pagination_result.metadata.valid_comments_extracted if pagination_result else 0,
+        "valid_comments": None if raw_collection else (pagination_result.metadata.valid_comments_extracted if pagination_result else 0),
 
-        "new_comments": pagination_result.metadata.valid_comments_extracted if pagination_result else 0,
+        "new_comments": None if raw_collection else (pagination_result.metadata.valid_comments_extracted if pagination_result else 0),
 
         "status": "completed" if naturally_completed else "partial",
 
