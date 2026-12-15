@@ -42,6 +42,20 @@ def raw_collection_comment_limit(public_count: int) -> int:
 
 
 
+def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
+                              public_count: int) -> tuple[dict, int]:
+    """Invoke the production scraper with the tested weekend collection settings."""
+    comment_limit = raw_collection_comment_limit(public_count)
+    engine.MAX_COMMENTS = comment_limit
+    result = engine.scrape_videos_and_export(
+        [(video_id, author)],
+        max_workers=1,
+        run_id=run_id,
+        raw_collection=True,
+    )
+    return result, comment_limit
+
+
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -386,15 +400,9 @@ def run(args) -> int:
 
             try:
                 # Production Stage B now uses the tested weekend raw/no-dedupe
-                # collection mode. Keep the same 10k minimum, 15% headroom,
-                # 25k hard cap, and one-worker Raspberry Pi execution.
-                comment_limit = raw_collection_comment_limit(target_count)
-                engine.MAX_COMMENTS = comment_limit
-                result = engine.scrape_videos_and_export(
-                    [(video_id, author)],
-                    max_workers=1,
-                    run_id=run_id,
-                    raw_collection=True,
+                # collection mode with the same limits and one-worker execution.
+                result, comment_limit = scrape_with_raw_collection(
+                    engine, video_id, author, run_id, target_count
                 )
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
