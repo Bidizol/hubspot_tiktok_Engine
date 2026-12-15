@@ -7,6 +7,7 @@ import argparse
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import re
 import sqlite3
@@ -24,6 +25,34 @@ DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
 ENGINE_FILE = STAGE_B_DIR / "tiktokscraper-1.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
+RAW_COLLECTION_MIN_COMMENTS = 10_000
+RAW_COLLECTION_MAX_COMMENTS = 25_000
+RAW_COLLECTION_HEADROOM = 1.15
+
+
+def raw_collection_comment_limit(public_count: int) -> int:
+    """Match the tested weekend collector's per-campaign safety limit."""
+    count = int(public_count or 0)
+    if count < 0:
+        raise ValueError("public_count cannot be negative")
+    return min(
+        RAW_COLLECTION_MAX_COMMENTS,
+        max(RAW_COLLECTION_MIN_COMMENTS, math.ceil(count * RAW_COLLECTION_HEADROOM)),
+    )
+
+
+def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
+                              public_count: int) -> tuple[dict, int]:
+    """Invoke the production scraper with the tested weekend collection settings."""
+    comment_limit = raw_collection_comment_limit(public_count)
+    engine.MAX_COMMENTS = comment_limit
+    result = engine.scrape_videos_and_export(
+        [(video_id, author)],
+        max_workers=1,
+        run_id=run_id,
+        raw_collection=True,
+    )
+    return result, comment_limit
 
 
 def now_utc() -> str:
@@ -374,13 +403,20 @@ def run(args) -> int:
             )
 
             try:
-                result = engine.scrape_videos_and_export(
-                    [(video_id, author)], max_workers=1, run_id=run_id,
+                # Use the tested weekend raw/no-dedupe collection mode while
+                # retaining this branch's Stage A schema migration and queue rules.
+                result, comment_limit = scrape_with_raw_collection(
+                    engine, video_id, author, run_id, target_count
                 )
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
                     raise RuntimeError("Scraper returned an unexpected number of video results")
                 video_result = video_results[0]
+                if video_result.get("collection_mode") != "raw_no_dedupe":
+                    raise RuntimeError("Scraper did not activate raw_no_dedupe collection mode")
+                raw_retained = int(video_result.get("raw_records_retained") or 0)
+                if raw_retained != int(video_result.get("total_comments") or 0):
+                    raise RuntimeError("Raw collection retention count does not match exported comment count")
                 if video_result.get("status") != "completed" or result.get("interrupted"):
                     detail = (
                         video_result.get("stop_reason")
@@ -416,8 +452,9 @@ def run(args) -> int:
                 )
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={final_status} retrieved_comments={actual_comment_count} "
-                    f"public_count_at_scrape={target_count} output={output_file} "
+                    f"status={final_status} raw_records_retained={actual_comment_count} "
+                    f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
+                    f"collection_mode=raw_no_dedupe output={output_file} "
                     f"run_summary={outputs.get('summary_path')}"
                 )
 
