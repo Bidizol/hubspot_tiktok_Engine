@@ -1370,18 +1370,32 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             raise PaginationStop(run_control.stop_reason or "run_stop_requested")
 
         if raw_collection:
-            # Store every API item verbatim; these standard fields only form a
-            # tolerant envelope for the existing export writer.
+            # Store every API item verbatim. Best-effort normalized identity
+            # fields keep Stage C attribution/deduplication compatible; failure
+            # to normalize must never reject the original raw payload.
             if isinstance(comment, dict):
                 raw_id = comment.get("cid")
                 raw_text = comment.get("text")
+                try:
+                    identity_fields = platform_adapter.normalize_comment(video_id, comment)
+                except Exception:
+                    identity_fields = {}
                 normalized = {
                     "platform": "tiktok",
                     "video_id": str(video_id),
                     "comment_id": str(raw_id) if raw_id not in (None, "") else None,
+                    "user_id": identity_fields.get("user_id"),
+                    "username": identity_fields.get("username"),
+                    "nickname": identity_fields.get("nickname"),
                     "text": raw_text if isinstance(raw_text, str) else (
                         str(raw_text) if isinstance(raw_text, (int, float)) and not isinstance(raw_text, bool) else ""
                     ),
+                    "likes": identity_fields.get("likes"),
+                    "reply_count": identity_fields.get("reply_count"),
+                    "created_at_epoch": identity_fields.get("created_at_epoch"),
+                    "created_at_utc": identity_fields.get("created_at_utc"),
+                    "parent_comment_id": identity_fields.get("parent_comment_id"),
+                    "is_reply": identity_fields.get("is_reply", False),
                     "raw_record": comment,
                     "raw_collection_record": True,
                 }
@@ -1390,6 +1404,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                     "platform": "tiktok",
                     "video_id": str(video_id),
                     "comment_id": None,
+                    "user_id": None,
+                    "username": None,
+                    "nickname": None,
                     "text": "",
                     "raw_record": comment,
                     "raw_collection_record": True,
