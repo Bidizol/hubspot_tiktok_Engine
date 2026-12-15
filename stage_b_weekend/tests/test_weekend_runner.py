@@ -31,8 +31,6 @@ class PaginationTests(unittest.TestCase):
         events = [
             self.page(0, 50),
             self.page(50, 100),
-            # TikTok's terminal response can return an API cursor beyond
-            # the paginator's intentionally stationary terminal cursor.
             self.page(100, 100, keep_going=False, api_cursor=150),
         ]
         result = run_weekend.analyse_pagination(events, {})
@@ -76,39 +74,55 @@ class PaginationTests(unittest.TestCase):
 
 
 class AggregateTests(unittest.TestCase):
-    def test_weighted_coverage_duplicate_rate_and_cursor_rate(self):
+    def test_weighted_raw_coverage_and_cursor_rate(self):
         rows = [
             {
-                "public_count": 100, "unique_comments": 90, "coverage_pct": 90.0,
-                "records_received": 100, "duplicates_skipped": 10,
-                "cursor_consistent": True, "status": "completed",
+                "collection_mode": "raw_no_dedupe",
+                "public_count": 100,
+                "raw_records_retained": 90,
+                "coverage_pct": 90.0,
+                "records_received": 100,
+                "cursor_consistent": True,
+                "status": "completed",
             },
             {
-                "public_count": 100, "unique_comments": 80, "coverage_pct": 80.0,
-                "records_received": 100, "duplicates_skipped": 20,
-                "cursor_consistent": False, "status": "partial",
+                "collection_mode": "raw_no_dedupe",
+                "public_count": 100,
+                "raw_records_retained": 80,
+                "coverage_pct": 80.0,
+                "records_received": 100,
+                "cursor_consistent": False,
+                "status": "partial",
             },
         ]
         result = run_weekend.aggregate_rows(rows)
         self.assertEqual(result["weighted_coverage_pct"], 85.0)
         self.assertEqual(result["observations_at_least_90"], 1)
         self.assertEqual(result["observations_below_85"], 1)
-        self.assertEqual(result["duplicate_rate_pct"], 15.0)
+        self.assertEqual(result["total_raw_records_retained"], 170)
+        self.assertEqual(result["total_records_received"], 200)
+        self.assertEqual(result["total_deviation"], 30)
         self.assertEqual(result["cursor_consistency_pct"], 50.0)
         self.assertEqual(result["completed_campaign_scrapes"], 1)
+        self.assertNotIn("duplicate_rate_pct", result)
 
     def test_no_observations_is_safe(self):
         result = run_weekend.aggregate_rows([])
         self.assertIsNone(result["weighted_coverage_pct"])
-        self.assertIsNone(result["duplicate_rate_pct"])
+        self.assertIsNone(result["cursor_consistency_pct"])
         self.assertEqual(result["campaign_observations"], 0)
+        self.assertEqual(result["total_raw_records_retained"], 0)
 
 
 class MetricsRetentionTests(unittest.TestCase):
     def test_metrics_are_aggregate_only(self):
         row = {
-            "record_type": "campaign", "campaign_id": "campaign-1",
-            "public_count": 100, "unique_comments": 90, "coverage_pct": 90.0,
+            "record_type": "campaign",
+            "campaign_id": "campaign-1",
+            "collection_mode": "raw_no_dedupe",
+            "public_count": 100,
+            "raw_records_retained": 90,
+            "coverage_pct": 90.0,
             "deviation": 10,
         }
         self.assertNotIn("comments", row)
@@ -118,20 +132,38 @@ class MetricsRetentionTests(unittest.TestCase):
         subject, body = run_weekend.build_run_email("test-run", "start", "finish", [])
         self.assertIn("Stage A is paused", body)
         self.assertIn("not refreshed between runs", body)
-        self.assertIn("observed coverage", subject)
+        self.assertIn("raw-record/reference ratio", subject)
 
     def test_run_email_numbers_and_separates_campaigns(self):
         rows = [
-            {"name": "Campaign One", "portal_id": "p1", "status": "completed",
-             "public_count": 100, "unique_comments": 90, "coverage_pct": 90.0,
-             "deviation": 10, "pages": 3, "duplicates_skipped": 2,
-             "cursor_consistent": True, "pagination_outcome": "COMPLETE",
-             "duration_seconds": 42},
-            {"name": "Campaign Two", "portal_id": "p2", "status": "failed",
-             "public_count": 200, "unique_comments": 0, "coverage_pct": 0.0,
-             "deviation": 200, "pages": 0, "duplicates_skipped": 0,
-             "cursor_consistent": None, "pagination_outcome": "FAILED",
-             "duration_seconds": 5},
+            {
+                "name": "Campaign One",
+                "portal_id": "p1",
+                "status": "completed",
+                "collection_mode": "raw_no_dedupe",
+                "public_count": 100,
+                "raw_records_retained": 90,
+                "coverage_pct": 90.0,
+                "deviation": 10,
+                "pages": 3,
+                "cursor_consistent": True,
+                "pagination_outcome": "COMPLETE",
+                "duration_seconds": 42,
+            },
+            {
+                "name": "Campaign Two",
+                "portal_id": "p2",
+                "status": "failed",
+                "collection_mode": "raw_no_dedupe",
+                "public_count": 200,
+                "raw_records_retained": 0,
+                "coverage_pct": 0.0,
+                "deviation": 200,
+                "pages": 0,
+                "cursor_consistent": None,
+                "pagination_outcome": "FAILED",
+                "duration_seconds": 5,
+            },
         ]
         _, body = run_weekend.build_run_email("test-run", "start", "finish", rows)
         self.assertIn("01/02  Campaign One", body)
