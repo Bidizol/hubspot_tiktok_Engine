@@ -398,6 +398,7 @@ def run(args) -> int:
                         os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
                     else:
                         os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
+                outputs = result.get("outputs") or {}
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
                     raise RuntimeError("Scraper returned an unexpected number of video results")
@@ -411,7 +412,6 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
-                outputs = result.get("outputs") or {}
                 try:
                     output_file, actual_comment_count = persist_campaign_json(
                         outputs.get("json_path", ""), campaign, video_id, target_count
