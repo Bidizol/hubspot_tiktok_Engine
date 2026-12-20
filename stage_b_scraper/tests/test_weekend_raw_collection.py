@@ -12,7 +12,7 @@ sys.path.insert(0, str(SCRAPER_DIR))
 
 from comment_paginator import CommentPaginator, PaginatorOutcome
 from output_writer import write_run_outputs
-from run_stage_b_from_sqlite import cleanup_run_outputs
+from run_stage_b_from_sqlite import persist_campaign_json
 
 _ENGINE_SPEC = importlib.util.spec_from_file_location(
     "stage_b_raw_engine", SCRAPER_DIR / "tiktokscraper-1.py"
@@ -23,6 +23,29 @@ from platform_adapters import TikTokAdapter
 
 
 class WeekendRawCollectionTests(unittest.TestCase):
+    def test_in_memory_raw_results_replace_only_the_campaign_json(self):
+        raw_comments = [
+            {"video_id": "123456", "comment_id": "7", "text": "new comment"},
+            {"video_id": "123456", "comment_id": "8", "text": "another comment"},
+        ]
+        campaign = {"campaign_id": "campaign-1", "portal_id": "portal-1", "name": "Demo"}
+        with tempfile.TemporaryDirectory() as directory:
+            content_root = Path(directory)
+            destination = content_root / "portal-1" / "Demo.json"
+            destination.parent.mkdir(parents=True)
+            destination.write_text("", encoding="utf-8")
+            with patch("run_stage_b_from_sqlite.CONTENT_DIR", content_root):
+                output_file, count = persist_campaign_json(
+                    {"comments": raw_comments}, campaign, "123456", 120
+                )
+            self.assertEqual(Path(output_file), destination)
+            self.assertEqual(count, 2)
+            with destination.open("r", encoding="utf-8") as stream:
+                payload = json.load(stream)
+        self.assertEqual(payload["comments"], raw_comments)
+        self.assertEqual(payload["_campaign"]["campaign_id"], "campaign-1")
+        self.assertEqual(list(destination.parent.glob("*.tmp")), [])
+
     def test_raw_collection_does_not_write_or_load_a_duplicate_checkpoint(self):
         with patch.object(_RAW_ENGINE, "save_and_load_cache_safe") as checkpoint_writer:
             result = _RAW_ENGINE.persist_checkpoint_for_mode(
@@ -47,24 +70,6 @@ class WeekendRawCollectionTests(unittest.TestCase):
             cache_dir=Path("/cache"),
             video_id="123456",
         )
-
-    def test_transient_run_exports_are_removed_after_campaign_commit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output_root = Path(directory)
-            run_dir = output_root / "run_test"
-            run_dir.mkdir()
-            (run_dir / "comments.json").write_text("{}", encoding="utf-8")
-            cleanup_run_outputs({"output_dir": str(run_dir)}, output_root)
-            self.assertFalse(run_dir.exists())
-
-    def test_cleanup_rejects_paths_outside_the_stage_b_output_root(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "results"
-            outside = Path(directory) / "run_external"
-            outside.mkdir(parents=True)
-            with self.assertRaises(RuntimeError):
-                cleanup_run_outputs({"output_dir": str(outside)}, root)
-            self.assertTrue(outside.exists())
 
     def test_paginator_retains_duplicate_and_unrecognised_items(self):
         records = [
