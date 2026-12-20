@@ -484,11 +484,20 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
 
 
 
+def persist_checkpoint_for_mode(raw_collection: bool, **checkpoint_args):
+    """Skip duplicate raw-comment checkpoints; the campaign JSON is authoritative."""
+    if raw_collection:
+        return None, None
+    return save_and_load_cache_safe(**checkpoint_args)
+
+
 def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, batch_number: int, cursor: int, is_final: bool = False):
 
     """Compatibility wrapper for the single versioned checkpoint writer."""
 
-    saved_path, save_error = save_and_load_cache_safe(
+    saved_path, save_error = persist_checkpoint_for_mode(
+
+        raw_collection=raw_collection,
 
         cache_dir=CACHE_DIR, worker_id=worker_id, video_id=video_id,
 
@@ -744,7 +753,7 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
                             try:
 
-                                recovered_cache = load_cache(index + 1, video_id)
+                                recovered_cache = None if raw_collection else load_cache(index + 1, video_id)
 
                                 if recovered_cache:
 
@@ -1472,7 +1481,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         candidate_batch = base_batch_number + batch_info["batch_number"]
 
-        _, save_error = save_and_load_cache_safe(
+        _, save_error = persist_checkpoint_for_mode(
+
+            raw_collection=raw_collection,
 
             cache_dir=CACHE_DIR,
 
