@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Strict sequential pipeline: Stage A -> Stage B -> Stage C.
+# Strict sequential pipeline: Stage A -> Stage B -> Stage C -> Supabase -> HubSpot -> SQLite reconciliation.
 # The global lock is held for the entire run.
 
 set -Eeuo pipefail
@@ -10,6 +10,9 @@ PYTHON="$ROOT/venv/bin/python3"
 STAGE_A="$ROOT/stage_a_comment_count/run_stage_a.sh"
 STAGE_B="$ROOT/stage_b_scraper/run_stage_b_from_sqlite.py"
 STAGE_C="$ROOT/stage_cd_ingest/stage_c.py"
+STAGE_SYNC="$ROOT/stage_cd_ingest/sync_leads_to_supabase.py"
+STAGE_DEALS="$ROOT/stage_cd_ingest/hubspot_deal_worker.py"
+STAGE_RECONCILE="$ROOT/stage_cd_ingest/reconcile_deal_state_to_sqlite.py"
 LOG_DIR="$ROOT/logs"
 LOCK_FILE="$ROOT/pipeline.lock"
 
@@ -119,7 +122,7 @@ else
     fi
 fi
 
-for required in "$PYTHON" "$STAGE_B" "$STAGE_C"; do
+for required in "$PYTHON" "$STAGE_B" "$STAGE_C" "$STAGE_SYNC" "$STAGE_DEALS" "$STAGE_RECONCILE"; do
     [[ -f "$required" ]] || { echo "Required pipeline file missing: $required" >&2; exit 2; }
 done
 if (( ISOLATED_TEST == 0 )); then
@@ -136,6 +139,7 @@ if ! flock -n 9; then
 fi
 
 {
+    PIPELINE_STATUS=0
     echo "=== PIPELINE START: $(date -Iseconds) ==="
 
     if (( ISOLATED_TEST == 1 )); then
@@ -177,19 +181,57 @@ fi
         [[ -n "$FORCE_CAMPAIGN_ID" ]] && args+=(--force-campaign-id "$FORCE_CAMPAIGN_ID")
         (( LIMIT > 0 )) && args+=(--limit "$LIMIT")
         (( DRY_RUN == 1 )) && args+=(--dry-run)
-        PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"
-        echo "=== STAGE B EXITED SUCCESSFULLY ==="
+        if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" "${args[@]}"; then
+            echo "=== STAGE B COMPLETED ==="
+        else
+            stage_b_rc=$?
+            PIPELINE_STATUS=1
+            echo "=== STAGE B REPORTED FAILURES (exit $stage_b_rc); continuing with completed campaigns ==="
+        fi
 
         if (( STAGE_B_ONLY == 0 )); then
             echo "=== STAGE C START ==="
-            PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"
-            echo "=== STAGE C EXITED SUCCESSFULLY ==="
-            echo "=== PIPELINE A -> B -> C COMPLETED: $(date -Iseconds) ==="
+            if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"; then
+                echo "=== STAGE C COMPLETED ==="
+            else
+                stage_c_rc=$?
+                PIPELINE_STATUS=1
+                echo "=== STAGE C REPORTED FAILURES (exit $stage_c_rc); continuing with existing local leads ==="
+            fi
+
+            echo "=== SUPABASE LEAD SYNC START ==="
+            if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_SYNC" --apply; then
+                echo "=== SUPABASE LEAD SYNC COMPLETED ==="
+            else
+                sync_rc=$?
+                PIPELINE_STATUS=1
+                echo "=== SUPABASE LEAD SYNC REPORTED FAILURES (exit $sync_rc) ==="
+            fi
+
+            echo "=== HUBSPOT DEAL WORKER START ==="
+            if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_DEALS" --apply --limit 300; then
+                echo "=== HUBSPOT DEAL WORKER COMPLETED ==="
+            else
+                deals_rc=$?
+                PIPELINE_STATUS=1
+                echo "=== HUBSPOT DEAL WORKER REPORTED FAILURES (exit $deals_rc) ==="
+            fi
+
+            echo "=== SQLITE DEAL STATE RECONCILIATION START ==="
+            if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_RECONCILE"; then
+                echo "=== SQLITE DEAL STATE RECONCILIATION COMPLETED ==="
+            else
+                reconcile_rc=$?
+                PIPELINE_STATUS=1
+                echo "=== SQLITE DEAL STATE RECONCILIATION REPORTED FAILURES (exit $reconcile_rc) ==="
+            fi
+            echo "=== FULL PIPELINE FINISHED: $(date -Iseconds); status=$PIPELINE_STATUS ==="
         else
-            echo "=== STAGE C SKIPPED: Stage B-only test mode ==="
+            echo "=== STAGE C AND DOWNSTREAM SYNC SKIPPED: Stage B-only mode ==="
             echo "=== STAGE B-ONLY RUN COMPLETED: $(date -Iseconds) ==="
         fi
     fi
+    exit "$PIPELINE_STATUS"
 } 2>&1 | tee "$LOG_FILE"
 
 find "$LOG_DIR" -maxdepth 1 -type f -name "pipeline_*.log" -mtime +7 -delete
