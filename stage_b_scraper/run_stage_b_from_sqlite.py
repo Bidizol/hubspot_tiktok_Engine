@@ -10,7 +10,6 @@ import json
 import os
 import re
 import sqlite3
-import shutil
 import sys
 import tempfile
 import uuid
@@ -124,18 +123,6 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str 
     return rows[:limit] if limit > 0 else rows
 
 
-def cleanup_run_outputs(outputs: dict | None, output_root: Path) -> None:
-    """Delete transient run exports after the verified campaign JSON is committed."""
-    if not outputs or not outputs.get("output_dir"):
-        return
-    root = Path(output_root).resolve()
-    run_dir = Path(outputs["output_dir"]).resolve()
-    if run_dir.parent != root or not run_dir.name.startswith("run_"):
-        raise RuntimeError(f"Refusing to clean unexpected Stage B output path: {run_dir}")
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
-
-
 def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=None,
                     scraped_comment_count=None, output_file=None):
     conn.execute(
@@ -162,14 +149,17 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
     conn.commit()
 
 
-def persist_campaign_json(source_json: str, campaign, video_id: str,
+def persist_campaign_json(source_payload: str | dict, campaign, video_id: str,
                           target_public_count: int) -> tuple[str, int]:
-    """Populate the Stage A placeholder; safely refresh only this campaign's own JSON."""
-    source_path = Path(source_json)
-    if not source_path.is_file():
-        raise FileNotFoundError(f"Scraper JSON output is missing: {source_path}")
-    with source_path.open("r", encoding="utf-8") as stream:
-        payload = json.load(stream)
+    """Atomically replace one campaign JSON from in-memory scrape results or a legacy export."""
+    if isinstance(source_payload, dict):
+        payload = {"comments": source_payload.get("comments")}
+    else:
+        source_path = Path(source_payload)
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Scraper JSON output is missing: {source_path}")
+        with source_path.open("r", encoding="utf-8") as stream:
+            payload = json.load(stream)
 
     comments = payload.get("comments") if isinstance(payload, dict) else None
     if not isinstance(comments, list):
@@ -364,7 +354,6 @@ def run(args) -> int:
             return 0
 
         engine = load_engine(args.data_dir)
-        from config import OUTPUT_DIR as SCRAPER_OUTPUT_DIR
         failures = 0
 
         for index, campaign in enumerate(queue, 1):
@@ -392,6 +381,7 @@ def run(args) -> int:
                         max_workers=1,
                         run_id=run_id,
                         raw_collection=True,
+                        export_outputs=False,
                     )
                 finally:
                     if previous_reply_setting is None:
@@ -401,11 +391,9 @@ def run(args) -> int:
                 outputs = result.get("outputs") or {}
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
-                    cleanup_run_outputs(outputs, SCRAPER_OUTPUT_DIR)
                     raise RuntimeError("Scraper returned an unexpected number of video results")
                 video_result = video_results[0]
                 if video_result.get("status") != "completed" or result.get("interrupted"):
-                    cleanup_run_outputs(outputs, SCRAPER_OUTPUT_DIR)
                     detail = (
                         video_result.get("stop_reason")
                         or video_result.get("error_code")
@@ -414,12 +402,9 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
-                try:
-                    output_file, actual_comment_count = persist_campaign_json(
-                        outputs.get("json_path", ""), campaign, video_id, target_count
-                    )
-                finally:
-                    cleanup_run_outputs(outputs, SCRAPER_OUTPUT_DIR)
+                output_file, actual_comment_count = persist_campaign_json(
+                    video_result, campaign, video_id, target_count
+                )
 
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
@@ -444,7 +429,7 @@ def run(args) -> int:
                     f"Stage B result: campaign={campaign['campaign_id']} "
                     f"status={final_status} retrieved_comments={actual_comment_count} "
                     f"public_count_at_scrape={target_count} output={output_file} "
-                    f"run_summary=transient export cleaned"
+                    f"run_summary=not written; direct campaign JSON commit"
                 )
 
             except Exception as error:
