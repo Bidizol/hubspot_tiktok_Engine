@@ -69,7 +69,7 @@ PIPELINE_STATUS=0
     fi
 
     echo "=== HUBSPOT DEAL WORKER START ==="
-    if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_DEALS" --apply --limit 300; then
+    if PIPELINE_LOCK_HELD=1 PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" "$STAGE_DEALS" --apply --limit 300; then
         echo "=== HUBSPOT DEAL WORKER COMPLETED ==="
     else
         rc=$?
