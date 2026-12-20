@@ -11,6 +11,7 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -381,6 +382,7 @@ def run(args) -> int:
                     f"campaign={campaign['campaign_id']} name={campaign['name']!r}: {error}"
                 )
                 if not args.dry_run:
+                    failures += 1
                     update_campaign(conn, campaign["campaign_id"], "failed",
                                     f"CAMPAIGN_VALIDATION_ERROR: {str(error)[:850]}")
                 continue
@@ -401,6 +403,7 @@ def run(args) -> int:
 
         engine = load_engine(args.data_dir)
         failures = 0
+        stage_c_failures = 0
 
         for index, campaign in enumerate(queue, 1):
             try:
@@ -476,14 +479,55 @@ def run(args) -> int:
                     f"run_summary={outputs.get('summary_path')}"
                 )
 
+                if args.stage_c_after_each and final_status == "completed":
+                    stage_c_script = ROOT / "stage_cd_ingest" / "stage_c.py"
+                    stage_c_env = os.environ.copy()
+                    stage_c_env["PIPELINE_LOCK_HELD"] = "1"
+                    stage_c_command = [
+                        sys.executable,
+                        str(stage_c_script),
+                        "--campaign-id",
+                        str(campaign["campaign_id"]),
+                    ]
+                    print(
+                        f"Stage C starting immediately after Stage B: "
+                        f"campaign={campaign['campaign_id']}"
+                    )
+                    try:
+                        stage_c_result = subprocess.run(
+                            stage_c_command,
+                            cwd=str(ROOT),
+                            env=stage_c_env,
+                            check=False,
+                        )
+                        if stage_c_result.returncode == 0:
+                            print(
+                                f"Stage C completed: campaign={campaign['campaign_id']}"
+                            )
+                        else:
+                            stage_c_failures += 1
+                            print(
+                                f"Stage C FAILED: campaign={campaign['campaign_id']} "
+                                f"exit_code={stage_c_result.returncode}"
+                            )
+                    except OSError as stage_c_error:
+                        stage_c_failures += 1
+                        print(
+                            f"Stage C could not start: campaign={campaign['campaign_id']} "
+                            f"error={type(stage_c_error).__name__}: {stage_c_error}"
+                        )
+
             except Exception as error:
                 failures += 1
                 message = f"{type(error).__name__}: {str(error)[:850]}"
                 update_campaign(conn, campaign["campaign_id"], "failed", message)
                 print(f"Stage B FAILED: campaign={campaign['campaign_id']} error={message}")
 
-        print(f"Stage B finished: campaigns={len(queue)} failures={failures}")
-        return 0 if failures == 0 else 2
+        print(
+            f"Stage B finished: campaigns={len(queue)} failures={failures}; "
+            f"Stage C per-campaign failures={stage_c_failures}"
+        )
+        return 0 if failures == 0 and stage_c_failures == 0 else 2
 
     finally:
         conn.close()
@@ -501,6 +545,11 @@ def main() -> int:
     )
     parser.add_argument("--data-dir", help="isolated Stage B cache/results/diagnostics root (required with --db test copies)")
     parser.add_argument("--content-dir", help="campaign JSON root; test databases default to <data-dir>/Content")
+    parser.add_argument(
+        "--stage-c-after-each",
+        action="store_true",
+        help="run Stage C for each campaign immediately after its Stage B JSON is verified",
+    )
     parser.add_argument("--dry-run", action="store_true", help="list eligible campaigns without scraping or DB writes")
     args = parser.parse_args()
     if args.limit < 0:
