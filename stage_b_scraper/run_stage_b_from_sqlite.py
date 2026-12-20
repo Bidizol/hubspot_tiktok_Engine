@@ -401,9 +401,11 @@ def run(args) -> int:
                 outputs = result.get("outputs") or {}
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
+                    cleanup_run_outputs(outputs, SCRAPER_OUTPUT_DIR)
                     raise RuntimeError("Scraper returned an unexpected number of video results")
                 video_result = video_results[0]
                 if video_result.get("status") != "completed" or result.get("interrupted"):
+                    cleanup_run_outputs(outputs, SCRAPER_OUTPUT_DIR)
                     detail = (
                         video_result.get("stop_reason")
                         or video_result.get("error_code")
