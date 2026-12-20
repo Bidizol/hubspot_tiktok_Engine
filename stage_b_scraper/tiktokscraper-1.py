@@ -1689,7 +1689,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             reply_cursor = 0
             seen_cursors = set()
 
-            for _ in range(100):
+            for page_index in range(100):
                 if run_control.stop_event.is_set():
                     break
 
@@ -1748,6 +1748,12 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
                 seen_cursors.add(reply_cursor)
                 reply_cursor = next_cursor
+            else:
+                reply_parent_errors += 1
+                safe_print(
+                    f" [W{worker_id}] Reply pagination safety limit reached "
+                    f"for parent {parent_id}."
+                )
 
     top_level_records_retained = len(all_comments) - reply_records_retained
 
