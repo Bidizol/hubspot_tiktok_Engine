@@ -20,6 +20,27 @@ The repository has one implementation of each processing stage:
    - Batch-syncs leads to Supabase.
    - Runs the HubSpot deal worker and reconciles verified deal outcomes back into SQLite.
 
+## HubSpot portal property provisioning
+
+`stage_cd_ingest/hubspot_portal_provisioning.py` provides idempotent provisioning for the two deal properties required by the HubSpot Deal Worker:
+
+- `tiktok_lead_external_id` — string/text property; not unique.
+- `tiktok_lead_external_id_unique` — string/text property; HubSpot-enforced unique value.
+
+Call `provision_hubspot_deal_properties(portal_id, access_token)` after OAuth authorization and before marking that portal ready for deal processing. The access token must belong to the same portal being provisioned.
+
+The provisioner:
+- Reads each property before attempting creation.
+- Creates only properties that return HTTP 404.
+- Verifies the property type, field type, uniqueness setting, and archived status.
+- Re-reads and verifies after a concurrent-create conflict.
+- Stops on permission/API errors or incompatible existing definitions.
+- Never edits or archives an existing property.
+
+The HubSpot OAuth app must have the required CRM deal-property schema read/write permissions. A permission failure is returned as a provisioning error; do not mark the portal ready.
+
+**Integration status:** this module is a provisioning building block. The OAuth connection callback is not present in this repository, so automatic invocation during customer authorization still needs to be added in the repository/service that owns that callback. Until then, this module is not automatically executed for newly connected portals.
+
 ## Production execution
 
 Run the complete sequential pipeline from the repository root:
