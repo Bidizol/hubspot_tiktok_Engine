@@ -42,7 +42,7 @@ PIPELINE_STATUS=0
     fi
 
     echo "=== STAGE B START ==="
-    if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B"; then
+    if PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_B" --stage-c-after-each; then
         echo "=== STAGE B COMPLETED ==="
     else
         rc=$?
