@@ -45,6 +45,7 @@ class RawCollectionLimitTests(unittest.TestCase):
         self.assertEqual(engine.call[1]["max_workers"], 1)
         self.assertEqual(engine.call[1]["run_id"], "test-run")
         self.assertIs(engine.call[1]["raw_collection"], True)
+        self.assertIs(engine.call[1]["export_outputs"], False)
         self.assertEqual(result, {"results": []})
 
 

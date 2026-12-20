@@ -47,12 +47,21 @@ def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
     """Invoke the production scraper with the tested weekend collection settings."""
     comment_limit = raw_collection_comment_limit(public_count)
     engine.MAX_COMMENTS = comment_limit
-    result = engine.scrape_videos_and_export(
-        [(video_id, author)],
-        max_workers=1,
-        run_id=run_id,
-        raw_collection=True,
-    )
+    previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
+    os.environ["STAGE_B_COLLECT_REPLIES"] = "1"
+    try:
+        result = engine.scrape_videos_and_export(
+            [(video_id, author)],
+            max_workers=1,
+            run_id=run_id,
+            raw_collection=True,
+            export_outputs=False,
+        )
+    finally:
+        if previous_reply_setting is None:
+            os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
+        else:
+            os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
     return result, comment_limit
 
 
@@ -179,18 +188,28 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
     conn.commit()
 
 
-def persist_campaign_json(source_json: str, campaign, video_id: str,
+def persist_campaign_json(source_payload: dict | str | Path, campaign, video_id: str,
                           target_public_count: int) -> tuple[str, int]:
-    """Populate the Stage A placeholder; safely refresh only this campaign's own JSON."""
-    source_path = Path(source_json)
-    if not source_path.is_file():
-        raise FileNotFoundError(f"Scraper JSON output is missing: {source_path}")
-    with source_path.open("r", encoding="utf-8") as stream:
-        payload = json.load(stream)
+    """Atomically replace the campaign's one authoritative JSON from in-memory results.
+
+    A path remains accepted for backwards-compatible tests/tools, but production
+    passes the scraper result directly and does not create a second export file.
+    """
+    if isinstance(source_payload, dict):
+        payload = {"comments": source_payload.get("comments")}
+    elif isinstance(source_payload, (str, Path)):
+        source_path = Path(source_payload)
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Scraper JSON output is missing: {source_path}")
+        with source_path.open("r", encoding="utf-8") as stream:
+            loaded_payload = json.load(stream)
+        payload = {"comments": loaded_payload.get("comments")} if isinstance(loaded_payload, dict) else None
+    else:
+        raise TypeError("Scraper result must be an in-memory dictionary or JSON file path")
 
     comments = payload.get("comments") if isinstance(payload, dict) else None
     if not isinstance(comments, list):
-        raise ValueError("Scraper JSON must contain a top-level comments array")
+        raise ValueError("Scraper result must contain a top-level comments array")
     for item in comments:
         if not isinstance(item, dict) or str(item.get("video_id", "")) != str(video_id):
             raise ValueError("Scraper JSON contains an invalid comment or mismatched video ID")
@@ -412,7 +431,10 @@ def run(args) -> int:
                     raise RuntimeError("Scraper did not activate raw_no_dedupe collection mode")
                 raw_retained = int(video_result.get("raw_records_retained") or 0)
                 if raw_retained != int(video_result.get("total_comments") or 0):
-                    raise RuntimeError("Raw collection retention count does not match exported comment count")
+                    raise RuntimeError("Raw collection retention count does not match collected comment count")
+                reply_errors = int(video_result.get("reply_parent_errors") or 0)
+                if reply_errors:
+                    raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
                 if video_result.get("status") != "completed" or result.get("interrupted"):
                     detail = (
                         video_result.get("stop_reason")
@@ -424,7 +446,7 @@ def run(args) -> int:
 
                 outputs = result.get("outputs") or {}
                 output_file, actual_comment_count = persist_campaign_json(
-                    outputs.get("json_path", ""), campaign, video_id, target_count
+                    video_result, campaign, video_id, target_count
                 )
 
                 current = conn.execute(

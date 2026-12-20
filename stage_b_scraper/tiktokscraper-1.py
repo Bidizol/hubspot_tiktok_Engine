@@ -484,6 +484,13 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
 
 
 
+def persist_checkpoint_for_mode(raw_collection: bool, **checkpoint_args):
+    """Do not persist a second comments dataset in raw campaign collection mode."""
+    if raw_collection:
+        return None, None
+    return save_and_load_cache_safe(**checkpoint_args)
+
+
 def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, batch_number: int, cursor: int, is_final: bool = False):
 
     """Compatibility wrapper for the single versioned checkpoint writer."""
@@ -522,7 +529,7 @@ def export_run_results(results: list, run_id: str | None = None, run_metadata: d
 
 
 
-def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False) -> dict:
+def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False, export_outputs: bool = True) -> dict:
 
     """Run bounded video work and persist structured operational telemetry."""
 
@@ -533,6 +540,10 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
     if not isinstance(raw_collection, bool):
 
         raise ValueError("raw_collection must be a boolean")
+
+    if not isinstance(export_outputs, bool):
+
+        raise ValueError("export_outputs must be a boolean")
 
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or not 1 <= max_workers <= 16:
 
@@ -915,51 +926,73 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
     monitor_snapshot = monitor.snapshot()
 
-    try:
+    if export_outputs:
 
-        outputs = export_run_results(
+        try:
 
-            results, run_id=run_id,
+            outputs = export_run_results(
 
-            run_metadata={
+                results, run_id=run_id,
 
-                "max_workers": max_workers, "max_pending_jobs": max_pending,
+                run_metadata={
 
-                "requested_video_jobs": len(normalized_jobs),
+                    "max_workers": max_workers, "max_pending_jobs": max_pending,
 
-                "interrupted": run_control.is_stopped(),
+                    "requested_video_jobs": len(normalized_jobs),
 
-                "stop_reason": run_control.stop_reason,
+                    "interrupted": run_control.is_stopped(),
 
-                "max_run_comments": run_control.max_comments,
+                    "stop_reason": run_control.stop_reason,
 
-                "comments_reserved": run_control.comments_reserved,
+                    "max_run_comments": run_control.max_comments,
 
-                "monitoring": monitor_snapshot,
+                    "comments_reserved": run_control.comments_reserved,
 
-            },
+                    "monitoring": monitor_snapshot,
+
+                },
+
+            )
+
+        except Exception as error:
+
+            monitor.record_error("output_writer", "export_run_results", error)
+
+            raise
+
+
+
+        monitor.record_event(
+
+            "run_outputs_written", component="output_writer",
+
+            output_dir=outputs.get("output_dir"), summary_path=outputs.get("summary_path"),
+
+            json_path=outputs.get("json_path"), csv_path=outputs.get("csv_path"),
+
+            total_comments=outputs.get("total_comments"),
 
         )
 
-    except Exception as error:
+    else:
 
-        monitor.record_error("output_writer", "export_run_results", error)
+        outputs = {
 
-        raise
+            "output_dir": None, "json_path": None, "csv_path": None,
 
+            "summary_path": None, "total_videos": len(results),
 
+            "total_comments": total_comments,
 
-    monitor.record_event(
+        }
 
-        "run_outputs_written", component="output_writer",
+        monitor.record_event(
 
-        output_dir=outputs.get("output_dir"), summary_path=outputs.get("summary_path"),
+            "run_outputs_skipped", component="output_writer",
 
-        json_path=outputs.get("json_path"), csv_path=outputs.get("csv_path"),
+            reason="campaign_json_is_authoritative", total_comments=total_comments,
 
-        total_comments=outputs.get("total_comments"),
-
-    )
+        )
 
     monitor.record_event(
 
@@ -1472,7 +1505,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         candidate_batch = base_batch_number + batch_info["batch_number"]
 
-        _, save_error = save_and_load_cache_safe(
+        _, save_error = persist_checkpoint_for_mode(
+
+            raw_collection,
 
             cache_dir=CACHE_DIR,
 
@@ -1600,9 +1635,133 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
+    # Weekend Testing only: collect replies after top-level pagination.
+    reply_records_retained = 0
+    duplicate_reply_ids_skipped = 0
+    reply_parent_errors = 0
+    reply_pages = 0
+    top_level_records_retained = len(all_comments)
+
+    if raw_collection and __import__("os").environ.get(
+        "STAGE_B_COLLECT_REPLIES"
+    ) == "1":
+        top_level_snapshot = list(all_comments)
+        known_ids = {
+            str(item.get("comment_id"))
+            for item in all_comments
+            if isinstance(item, dict)
+            and item.get("comment_id") not in (None, "")
+        }
+
+        parents = []
+        for item in top_level_snapshot:
+            if not isinstance(item, dict):
+                continue
+            raw_parent = item.get("raw_record")
+            if not isinstance(raw_parent, dict):
+                continue
+            parent_id = raw_parent.get("cid")
+            if parent_id in (None, ""):
+                continue
+
+            reply_count = item.get("reply_count")
+            if reply_count is None:
+                reply_count = raw_parent.get(
+                    "reply_comment_total", raw_parent.get("reply_count", 0)
+                )
+            try:
+                reply_count = int(reply_count or 0)
+            except (TypeError, ValueError):
+                reply_count = 0
+
+            if reply_count > 0:
+                parents.append(str(parent_id))
+
+        safe_print(
+            f" [W{worker_id}] WEEKEND REPLIES: "
+            f"{len(parents)} parent comments have replies."
+        )
+
+        for parent_id in parents:
+            if run_control.stop_event.is_set():
+                break
+
+            reply_cursor = 0
+            seen_cursors = set()
+
+            for page_index in range(100):
+                if run_control.stop_event.is_set():
+                    break
+
+                try:
+                    batch = platform_adapter.fetch_reply_page(
+                        parent_comment_id=parent_id,
+                        cursor=reply_cursor,
+                        token=token_manager.get_token(),
+                    )
+                except Exception as error:
+                    safe_print(
+                        f" [W{worker_id}] Reply request failed "
+                        f"for parent {parent_id}: {error}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                if batch.get("error"):
+                    safe_print(
+                        f" [W{worker_id}] Reply API error "
+                        f"for parent {parent_id}: {batch.get('error')}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                reply_pages += 1
+                for reply in batch.get("comments", []):
+                    if not isinstance(reply, dict):
+                        continue
+                    reply_id = reply.get("cid")
+                    if reply_id in (None, ""):
+                        continue
+
+                    reply_id = str(reply_id)
+                    if reply_id in known_ids:
+                        duplicate_reply_ids_skipped += 1
+                        continue
+
+                    known_ids.add(reply_id)
+                    if retain_comment(reply):
+                        reply_records_retained += 1
+
+                if batch.get("has_more") not in (True, 1, "1"):
+                    break
+
+                next_cursor = batch.get("next_cursor")
+                try:
+                    next_cursor = int(next_cursor)
+                except (TypeError, ValueError):
+                    reply_parent_errors += 1
+                    break
+
+                if next_cursor <= reply_cursor or next_cursor in seen_cursors:
+                    reply_parent_errors += 1
+                    break
+
+                seen_cursors.add(reply_cursor)
+                reply_cursor = next_cursor
+            else:
+                reply_parent_errors += 1
+                safe_print(
+                    f" [W{worker_id}] Reply pagination safety limit reached "
+                    f"for parent {parent_id}."
+                )
+
+    top_level_records_retained = len(all_comments) - reply_records_retained
+
     # A partial/failed pagination result must never be saved as complete.
 
-    saved_path, save_error = save_and_load_cache_safe(
+    saved_path, save_error = persist_checkpoint_for_mode(
+
+        raw_collection,
 
         cache_dir=CACHE_DIR,
 
@@ -1651,6 +1810,11 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         "total_comments": len(all_comments),
 
         "raw_records_retained": len(all_comments) if raw_collection else None,
+        "top_level_records_retained": top_level_records_retained if raw_collection else None,
+        "reply_records_retained": reply_records_retained if raw_collection else None,
+        "duplicate_reply_ids_skipped": duplicate_reply_ids_skipped if raw_collection else None,
+        "reply_parent_errors": reply_parent_errors if raw_collection else None,
+        "reply_pages": reply_pages if raw_collection else None,
 
         "collection_mode": "raw_no_dedupe" if raw_collection else "normalized_deduplicated",
 
