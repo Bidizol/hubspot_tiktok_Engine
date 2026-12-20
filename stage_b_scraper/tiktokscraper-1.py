@@ -495,9 +495,7 @@ def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, ba
 
     """Compatibility wrapper for the single versioned checkpoint writer."""
 
-    saved_path, save_error = persist_checkpoint_for_mode(
-
-        raw_collection=raw_collection,
+    saved_path, save_error = save_and_load_cache_safe(
 
         cache_dir=CACHE_DIR, worker_id=worker_id, video_id=video_id,
 
@@ -1729,7 +1727,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
     # A partial/failed pagination result must never be saved as complete.
 
-    saved_path, save_error = save_and_load_cache_safe(
+    saved_path, save_error = persist_checkpoint_for_mode(
+
+        raw_collection=raw_collection,
 
         cache_dir=CACHE_DIR,
 
