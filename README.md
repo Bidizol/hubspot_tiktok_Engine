@@ -1,64 +1,47 @@
 # HubSpot TikTok Engine
 
-The backend codebase for the HubSpot TikTok Comment Monitor.
+Production backend for the HubSpot TikTok Comment Monitor.
 
-> **AI / developer starting point:** Read [PROJECT_HANDOVER.md](PROJECT_HANDOVER.md) before continuing development. It records the architecture, verified work, outstanding integration tasks, operational constraints, and the exact continuation instructions.
+## Production architecture
 
-## Components
+The repository has one implementation of each processing stage:
 
-### 1. HubSpot UI extension
+1. **Stage A — Campaign and public-count synchronization** (`stage_a_comment_count/`)
+   - Synchronizes active campaigns from Supabase into SQLite.
+   - Maintains campaign metadata and authoritative campaign JSON placeholders.
+   - Checks public TikTok comment counts and synchronizes count changes.
+2. **Stage B — TikTok comment collection** (`stage_b_scraper/`)
+   - Processes eligible active campaigns from SQLite, one campaign at a time.
+   - Collects top-level comments and replies.
+   - Writes authoritative campaign JSON to `Content/<portal_id>/<CampaignName>.json`.
+3. **Stage C — Lead extraction and delivery** (`stage_cd_ingest/`)
+   - Reads Stage B campaign JSON and filters buyer-intent keyword matches.
+   - Stores deduplicated leads in SQLite.
+   - Batch-syncs leads to Supabase.
+   - Runs the HubSpot deal worker and reconciles verified deal outcomes back into SQLite.
 
-The customer-facing HubSpot interface. It is not included in this repository yet.
+## Production execution
 
-### 2. Stage A — Comment Count
+Run the complete sequential pipeline from the repository root:
 
-`stage_a_comment_count/`
+```bash
+./run_pipeline.sh
+```
 
-Synchronizes campaign information from Supabase, maintains local campaign
-state and content files, checks TikTok comment counts, and sends campaign
-change notifications and reports.
+The runner uses one global lock and executes Stage A, Stage B, Stage C, Supabase lead synchronization, HubSpot deal processing, and SQLite reconciliation in order. A Stage A failure stops downstream processing; Stage B and Stage C campaign-level failures are reported while already completed work continues through downstream stages.
 
-### 3. Stage B — Comment Scraper
+## Runtime state and configuration
 
-`stage_b_scraper/`
+The Git repository contains application code only. Keep these on the runtime machine and out of Git:
 
-Collects TikTok comments using the scraper application. Its versioned
-entry point is `tiktokscraper-1.py`.
+- `.env` and other credentials.
+- `venv/` and installed Python dependencies.
+- SQLite databases and SQLite journal files.
+- `Content/` campaign JSON data.
+- Logs, lock files, caches, and generated scraper artifacts.
 
-The scraper produces run-scoped JSON, CSV, and summary output. See the
-Stage B README for configuration, operation, checkpoints, and limitations.
+The Raspberry Pi production checkout is `/home/pi/hubspot_tiktok`. GitHub `main` is the canonical source for application code. The Pi should deploy from `main`; only runtime state and secrets remain local.
 
-### 4. Stage CD — Ingestion
+## Development safeguards
 
-`stage_cd_ingest/`
-
-Processes campaign comment files and applies campaign keyword filtering.
-The current ingestion entry point is `ingest.py`.
-
-## Current integration status
-
-- Stage A is scheduled on the Raspberry Pi.
-- Stage B is present as a scraper application.
-- Stage B to Stage CD automatic handoff is not yet implemented.
-- The Stage A to Stage B task handoff must be confirmed as part of integration.
-- Stage CD ingestion is not currently triggered automatically by Stage B.
-- The HubSpot UI extension is not yet included in this repository.
-
-## Python environments
-
-Stage A dependencies are listed in `stage_a_comment_count/requirements.txt`.
-
-Stage B has its own `requirements.txt` and `pyproject.toml`.
-
-Stage CD dependencies are listed in `stage_cd_ingest/requirements.txt`.
-
-## Configuration and secrets
-
-Do not commit `.env` files, API keys, passwords, tokens, or customer data.
-Use the relevant `.env.example` files as configuration templates where
-provided.
-
-## Repository scope
-
-The later `tiktok-backend-fresh` implementation is intentionally excluded
-from the current repository.
+Unit tests remain inside their owning stage directories. They are source-level safeguards, not separate runtime environments. There is no Weekend runner or parallel production pipeline.

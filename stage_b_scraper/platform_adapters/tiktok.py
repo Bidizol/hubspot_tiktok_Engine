@@ -120,6 +120,54 @@ class TikTokAdapter(PlatformAdapter):
             "error": None,
         }
 
+    def fetch_reply_page(
+        self, *, parent_comment_id: str, cursor: int, token: str
+    ) -> Dict[str, Any]:
+        query = urlencode({
+            "aid": "1988",
+            "item_id": self.video_id,
+            "comment_id": str(parent_comment_id),
+            "count": "20",
+            "cursor": str(cursor),
+            "msToken": token,
+        })
+        url = "https://www.tiktok.com/api/comment/list/reply/?" + query
+
+        response = self.transport.request_with_retry(
+            "GET", url,
+            retry_budget=self.retry_budget,
+            retry_component=("proxy" if self.transport.proxy_url else "http"),
+            headers={
+                "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "referer": "https://www.tiktok.com/",
+            },
+            expect_json=True,
+            maximum_attempts=self.transport.max_retries,
+        )
+
+        data = response.json_data
+        if not isinstance(data, dict):
+            return {"error": "response_not_object"}
+
+        if data.get("status_code") not in (None, 0, "0"):
+            return {
+                "error": "api_error",
+                "api_status_code": str(data.get("status_code"))[:32],
+            }
+
+        comments = data.get("comments")
+        if not isinstance(comments, list):
+            return {"error": "comments_field_invalid"}
+
+        return {
+            "http_status": response.status_code,
+            "comments": comments,
+            "has_more": data.get("has_more", 0),
+            "next_cursor": data.get("cursor"),
+            "reported_total": data.get("total"),
+            "error": None,
+        }
+
     def is_comment_record(self, record: Any) -> bool:
         if not isinstance(record, dict):
             return False
