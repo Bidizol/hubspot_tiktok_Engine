@@ -264,12 +264,12 @@ class DealProcessingTests(unittest.TestCase):
             },
             request=httpx.Request(
                 "POST",
-                "https://api.hubapi.com/crm/2026-09/objects/deals/search",
+                "https://api.hubapi.com/crm/objects/2026-09/deals/search",
             ),
         )
         error = _response_error(response)
         self.assertEqual(error.status_code, 400)
-        self.assertIn("/crm/2026-09/objects/deals/search", str(error))
+        self.assertIn("/crm/objects/2026-09/deals/search", str(error))
         self.assertIn("Property values were not valid", str(error))
         self.assertIn("VALIDATION_ERROR", str(error))
 
