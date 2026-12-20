@@ -369,9 +369,20 @@ def run(args) -> int:
             )
 
             try:
-                result = engine.scrape_videos_and_export(
-                    [(video_id, author)], max_workers=1, run_id=run_id,
-                )
+                previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
+                os.environ["STAGE_B_COLLECT_REPLIES"] = "1"
+                try:
+                    result = engine.scrape_videos_and_export(
+                        [(video_id, author)],
+                        max_workers=1,
+                        run_id=run_id,
+                        raw_collection=True,
+                    )
+                finally:
+                    if previous_reply_setting is None:
+                        os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
+                    else:
+                        os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
                 video_results = result.get("results") or []
                 if len(video_results) != 1:
                     raise RuntimeError("Scraper returned an unexpected number of video results")

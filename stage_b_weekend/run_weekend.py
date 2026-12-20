@@ -50,6 +50,7 @@ DEFAULT_STOP_AT = "2026-12-14T10:00:00+02:00"
 MAX_COMMENTS_HARD_LIMIT = 25_000  # Existing paginator: 500 batches x 50 comments/page
 DEFAULT_MINIMUM_COMMENT_LIMIT = 10_000
 JITTER_MAX_SECONDS = 120
+TEST_VIDEO_ID = "7687260350688857377"
 
 PAGE_RE = re.compile(
     r"Pagination page received: video_id=(?P<video_id>\S+) "
@@ -127,6 +128,15 @@ def analyse_pagination(events: list[dict], pagination_metrics: dict) -> dict:
             "cursor_regressions": None,
             "cursor_stalls": None,
             "terminal_confirmation_pages": None,
+            "api_reported_total_first_page": None,
+            "api_reported_total_last_page": None,
+            "api_reported_total_min": None,
+            "api_reported_total_max": None,
+            "terminal_requested_cursor": None,
+            "terminal_api_cursor": None,
+            "terminal_has_more": None,
+            "terminal_page_records": None,
+            "terminal_continue_after_page": None,
             "telemetry_available": False,
         }
 
@@ -159,6 +169,16 @@ def analyse_pagination(events: list[dict], pagination_metrics: dict) -> dict:
                 chain_errors += 1
 
     cursor_consistent = chain_errors == 0 and regressions == 0 and cursor_stalls == 0
+
+    reported_totals = [
+        event["reported_total"]
+        for event in events
+        if isinstance(event.get("reported_total"), int)
+        and not isinstance(event.get("reported_total"), bool)
+    ]
+
+    terminal_event = events[-1]
+
     return {
         "pages": len(events),
         "page_records_received": sum(safe_int(e.get("records"), 0) for e in events),
@@ -174,6 +194,15 @@ def analyse_pagination(events: list[dict], pagination_metrics: dict) -> dict:
         "cursor_regressions": regressions,
         "cursor_stalls": cursor_stalls,
         "terminal_confirmation_pages": terminal_confirmations,
+        "api_reported_total_first_page": reported_totals[0] if reported_totals else None,
+        "api_reported_total_last_page": reported_totals[-1] if reported_totals else None,
+        "api_reported_total_min": min(reported_totals) if reported_totals else None,
+        "api_reported_total_max": max(reported_totals) if reported_totals else None,
+        "terminal_requested_cursor": terminal_event.get("requested"),
+        "terminal_api_cursor": terminal_event.get("api_cursor"),
+        "terminal_has_more": terminal_event.get("has_more"),
+        "terminal_page_records": terminal_event.get("records"),
+        "terminal_continue_after_page": terminal_event.get("continue_after_page"),
         "telemetry_available": True,
     }
 
@@ -227,9 +256,15 @@ def load_active_campaigns(conn):
         WHERE cs.removed_at IS NULL
           AND cs.deleted_at IS NULL
           AND lower(trim(COALESCE(cs.status, ''))) = 'active'
+          AND instr(cs.url, '/video/' || ?) > 0
         ORDER BY cs.portal_id, cs.name, cs.campaign_id
-        """
+        """,
+        (TEST_VIDEO_ID,),
     ).fetchall()
+    if len(rows) > 1:
+        raise RuntimeError(
+            f"Expected one active campaign for test video {TEST_VIDEO_ID}, found {len(rows)}; refusing to scrape."
+        )
     return [dict(row) for row in rows]
 
 
@@ -461,12 +496,18 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
     result = None
     output_dir = None
     try:
-        result = engine.scrape_videos_and_export(
-            [(video_id, author)],
+        __import__("os").environ["STAGE_B_WEEKEND_COLLECT_REPLIES"] = "1"
+        try:
+            result = engine.scrape_videos_and_export(
+                [(video_id, author)],
             max_workers=1,
             run_id=f"weekend_{run_id}_{uuid.uuid4().hex[:8]}",
-            raw_collection=True,
-        )
+                raw_collection=True,
+            )
+        finally:
+            __import__("os").environ.pop(
+                "STAGE_B_WEEKEND_COLLECT_REPLIES", None
+            )
         outputs = result.get("outputs") or {}
         output_dir = outputs.get("output_dir")
         video_results = result.get("results") or []
@@ -488,7 +529,19 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             "collection_mode": "raw_no_dedupe",
             "raw_records_retained": raw_records_retained,
             "records_received": records_received,
-            "duplicates_skipped": 0,
+            "duplicates_skipped": safe_int(
+                video_result.get("duplicate_reply_ids_skipped"), 0
+            ),
+            "top_level_records_retained": safe_int(
+                video_result.get("top_level_records_retained"), 0
+            ),
+            "reply_records_retained": safe_int(
+                video_result.get("reply_records_retained"), 0
+            ),
+            "reply_pages": safe_int(video_result.get("reply_pages"), 0),
+            "reply_parent_errors": safe_int(
+                video_result.get("reply_parent_errors"), 0
+            ),
             "pages": pagination["pages"],
             "coverage_pct": coverage,
             "deviation": deviation,
@@ -503,6 +556,15 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             "cursor_regressions": pagination["cursor_regressions"],
             "cursor_stalls": pagination["cursor_stalls"],
             "terminal_confirmation_pages": pagination["terminal_confirmation_pages"],
+            "api_reported_total_first_page": pagination["api_reported_total_first_page"],
+            "api_reported_total_last_page": pagination["api_reported_total_last_page"],
+            "api_reported_total_min": pagination["api_reported_total_min"],
+            "api_reported_total_max": pagination["api_reported_total_max"],
+            "terminal_requested_cursor": pagination["terminal_requested_cursor"],
+            "terminal_api_cursor": pagination["terminal_api_cursor"],
+            "terminal_has_more": pagination["terminal_has_more"],
+            "terminal_page_records": pagination["terminal_page_records"],
+            "terminal_continue_after_page": pagination["terminal_continue_after_page"],
             "pagination_telemetry_available": pagination["telemetry_available"],
             "comment_limit": comment_limit,
             "limit_may_have_truncated": bool(
@@ -512,6 +574,7 @@ def scrape_campaign(engine, campaign: dict, temp_root: Path, run_id: str) -> dic
             "duration_seconds": round(time.monotonic() - started, 3),
             "error_code": video_result.get("error_code"),
             "error_type": video_result.get("error_type"),
+            "cache_errors": video_result.get("cache_errors") or [],
         }
         return row
     except Exception as error:

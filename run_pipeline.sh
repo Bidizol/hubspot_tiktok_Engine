@@ -10,6 +10,8 @@ PYTHON="$ROOT/venv/bin/python3"
 STAGE_A="$ROOT/stage_a_comment_count/run_stage_a.sh"
 STAGE_B="$ROOT/stage_b_scraper/run_stage_b_from_sqlite.py"
 STAGE_C="$ROOT/stage_cd_ingest/stage_c.py"
+SUPABASE_SYNC="$ROOT/stage_cd_ingest/sync_leads_to_supabase.py"
+DEAL_WORKER="$ROOT/stage_cd_ingest/hubspot_deal_worker.py"
 LOG_DIR="$ROOT/logs"
 LOCK_FILE="$ROOT/pipeline.lock"
 
@@ -119,7 +121,7 @@ else
     fi
 fi
 
-for required in "$PYTHON" "$STAGE_B" "$STAGE_C"; do
+for required in "$PYTHON" "$STAGE_B" "$STAGE_C" "$SUPABASE_SYNC" "$DEAL_WORKER"; do
     [[ -f "$required" ]] || { echo "Required pipeline file missing: $required" >&2; exit 2; }
 done
 if (( ISOLATED_TEST == 0 )); then
@@ -184,7 +186,13 @@ fi
             echo "=== STAGE C START ==="
             PIPELINE_LOCK_HELD=1 "$PYTHON" "$STAGE_C"
             echo "=== STAGE C EXITED SUCCESSFULLY ==="
-            echo "=== PIPELINE A -> B -> C COMPLETED: $(date -Iseconds) ==="
+            echo "=== SQLITE -> SUPABASE SYNC START ==="
+            PIPELINE_LOCK_HELD=1 "$PYTHON" "$SUPABASE_SYNC" --apply
+            echo "=== SQLITE -> SUPABASE SYNC VERIFIED SUCCESSFULLY ==="
+            echo "=== HUBSPOT DEAL WORKER START (LIMIT 25) ==="
+            (cd "$ROOT" && "$PYTHON" -m stage_cd_ingest.hubspot_deal_worker --apply --limit 25)
+            echo "=== HUBSPOT DEAL WORKER EXITED SUCCESSFULLY ==="
+            echo "=== COMPLETE PIPELINE A -> B -> C -> SUPABASE -> HUBSPOT COMPLETED: $(date -Iseconds) ==="
         else
             echo "=== STAGE C SKIPPED: Stage B-only test mode ==="
             echo "=== STAGE B-ONLY RUN COMPLETED: $(date -Iseconds) ==="
