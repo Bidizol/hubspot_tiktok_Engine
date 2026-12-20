@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LIMIT = 25
 MAX_LIMIT = 300
 DEFAULT_LEASE_SECONDS = 300
-HUBSPOT_API_BASE = "https://api.hubapi.com/crm/2026-09/objects/deals"
+HUBSPOT_API_BASE = "https://api.hubapi.com/crm/objects/2026-09/deals"
 HUBSPOT_MIN_REQUEST_INTERVAL_SECONDS = 0.11
 HUBSPOT_SEARCH_MIN_REQUEST_INTERVAL_SECONDS = 0.22
 
