@@ -4,6 +4,21 @@ The backend codebase for the HubSpot TikTok Comment Monitor.
 
 > **AI / developer starting point:** Read [PROJECT_HANDOVER.md](PROJECT_HANDOVER.md) before continuing development. It records the architecture, verified work, outstanding integration tasks, operational constraints, and the exact continuation instructions.
 
+## AI-assisted development rules
+
+These rules are mandatory for AI agents and contributors working on this repository.
+
+1. **GitHub is the source of truth for code changes.** Make all code edits in GitHub first. Then pull or otherwise synchronize those changes from GitHub to the Raspberry Pi/local environment. Do not directly edit project source code on the Raspberry Pi/local machine.
+2. **Use the local environment for execution and integration checks only.** Run the code locally when validation requires access that is unavailable in GitHub, including end-to-end tests, SQLite operations, Supabase connectivity, HubSpot connectivity, API calls, and other runtime/integration checks. Do not use local execution as a reason to make source-code edits locally; report failures and make the corresponding fix in GitHub.
+3. **Keep secrets and environment configuration local.** All `.env` files, credentials, API keys, tokens, passwords, and other secrets must remain on the local machine and must never be committed or pushed to GitHub. Keep them protected by `.gitignore`. Use committed `.env.example` files only as templates, with placeholders and no real secrets.
+
+Additional operating rules:
+
+- Treat `stage_b_weekend/` as a testing environment only. It is not the Live Stage B implementation. Do not run it as the production pipeline or treat its test-only code as production code.
+- Before changing a production stage, identify and edit the corresponding Live implementation under its production directory.
+- Do not commit campaign comment data, customer data, SQLite databases, runtime output, logs, reports, caches, or backups unless explicitly required and approved.
+- Do not deploy or run an unverified production change. Pull it locally, run the relevant checks, and verify the end-to-end behavior before treating it as complete.
+
 ## Components
 
 ### 1. HubSpot UI extension
