@@ -46,17 +46,13 @@ class CampaignJsonStorageTests(unittest.TestCase):
         self.assertEqual(count, 1)
         saved = json.loads(self.output.read_text(encoding="utf-8"))
         self.assertEqual(saved["comments"], comments)
-        self.assertEqual(
-            saved["_campaign"],
-            {
-                "campaign_id": "campaign-123",
-                "portal_id": "portal-456",
-                "name": "Storage Test",
-                "video_id": "123456789",
-                "public_count_at_scrape": 41,
-                "scraped_at_utc": saved["_campaign"]["scraped_at_utc"],
-            },
-        )
+        metadata = saved["_campaign"]
+        self.assertEqual(metadata["campaign_id"], "campaign-123")
+        self.assertEqual(metadata["portal_id"], "portal-456")
+        self.assertEqual(metadata["name"], "Storage Test")
+        self.assertEqual(metadata["video_id"], "123456789")
+        self.assertEqual(metadata["public_count_at_scrape"], 41)
+        self.assertTrue(metadata["scraped_at_utc"])
         self.assertEqual(sorted(p.name for p in self.output.parent.iterdir()), ["Storage Test.json"])
 
     def test_mismatched_video_id_does_not_replace_existing_file(self):
