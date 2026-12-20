@@ -1,5 +1,6 @@
 """Regression tests for the weekend Stage B raw collection mode."""
 import json
+import importlib.util
 import sys
 import tempfile
 import unittest
@@ -11,10 +12,60 @@ sys.path.insert(0, str(SCRAPER_DIR))
 
 from comment_paginator import CommentPaginator, PaginatorOutcome
 from output_writer import write_run_outputs
+from run_stage_b_from_sqlite import cleanup_run_outputs
+
+_ENGINE_SPEC = importlib.util.spec_from_file_location(
+    "stage_b_raw_engine", SCRAPER_DIR / "tiktokscraper-1.py"
+)
+_RAW_ENGINE = importlib.util.module_from_spec(_ENGINE_SPEC)
+_ENGINE_SPEC.loader.exec_module(_RAW_ENGINE)
 from platform_adapters import TikTokAdapter
 
 
 class WeekendRawCollectionTests(unittest.TestCase):
+    def test_raw_collection_does_not_write_or_load_a_duplicate_checkpoint(self):
+        with patch.object(_RAW_ENGINE, "save_and_load_cache_safe") as checkpoint_writer:
+            result = _RAW_ENGINE.persist_checkpoint_for_mode(
+                True,
+                cache_dir=Path("/unused"),
+                video_id="123456",
+                comments=[{"text": "raw"}],
+            )
+        self.assertEqual(result, (None, None))
+        checkpoint_writer.assert_not_called()
+
+    def test_normalized_collection_keeps_checkpoint_persistence(self):
+        expected = (Path("/checkpoint.json"), None)
+        with patch.object(_RAW_ENGINE, "save_and_load_cache_safe", return_value=expected) as checkpoint_writer:
+            result = _RAW_ENGINE.persist_checkpoint_for_mode(
+                False,
+                cache_dir=Path("/cache"),
+                video_id="123456",
+            )
+        self.assertEqual(result, expected)
+        checkpoint_writer.assert_called_once_with(
+            cache_dir=Path("/cache"),
+            video_id="123456",
+        )
+
+    def test_transient_run_exports_are_removed_after_campaign_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_root = Path(directory)
+            run_dir = output_root / "run_test"
+            run_dir.mkdir()
+            (run_dir / "comments.json").write_text("{}", encoding="utf-8")
+            cleanup_run_outputs({"output_dir": str(run_dir)}, output_root)
+            self.assertFalse(run_dir.exists())
+
+    def test_cleanup_rejects_paths_outside_the_stage_b_output_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "results"
+            outside = Path(directory) / "run_external"
+            outside.mkdir(parents=True)
+            with self.assertRaises(RuntimeError):
+                cleanup_run_outputs({"output_dir": str(outside)}, root)
+            self.assertTrue(outside.exists())
+
     def test_paginator_retains_duplicate_and_unrecognised_items(self):
         records = [
             {"cid": "same", "text": "duplicate"},
