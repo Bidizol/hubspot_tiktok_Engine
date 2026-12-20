@@ -252,6 +252,27 @@ class DealProcessingTests(unittest.TestCase):
         self.assertEqual(api.create_calls, 0)
         self.assertEqual(self.sb.calls[-1][1]["p_retry_seconds"], 48)
 
+    def test_http_error_preserves_hubspot_response_body_and_endpoint(self):
+        from stage_cd_ingest.hubspot_deal_worker import _response_error
+
+        response = httpx.Response(
+            400,
+            json={
+                "status": "error",
+                "message": "Property values were not valid",
+                "category": "VALIDATION_ERROR",
+            },
+            request=httpx.Request(
+                "POST",
+                "https://api.hubapi.com/crm/2026-09/objects/deals/search",
+            ),
+        )
+        error = _response_error(response)
+        self.assertEqual(error.status_code, 400)
+        self.assertIn("/crm/2026-09/objects/deals/search", str(error))
+        self.assertIn("Property values were not valid", str(error))
+        self.assertIn("VALIDATION_ERROR", str(error))
+
     def test_http_date_retry_after_is_parsed(self):
         from stage_cd_ingest.hubspot_deal_worker import _response_error
         retry_at = datetime.now(timezone.utc) + timedelta(seconds=90)

@@ -76,9 +76,18 @@ def _response_error(response: httpx.Response) -> HubSpotAPIError:
                 )
             except (TypeError, ValueError, OverflowError):
                 retry_after = None
+    # Preserve HubSpot's diagnostic response so account/property validation
+    # failures can be distinguished from search and create request failures.
+    # Bound the stored detail to avoid unbounded queue error values.
+    try:
+        body = response.text.strip()
+    except Exception:
+        body = ""
+    endpoint = response.request.url.path if response.request else "unknown endpoint"
+    detail = f"; response={body[:2000]}" if body else ""
     return HubSpotAPIError(
         response.status_code,
-        f"HubSpot API returned HTTP {response.status_code}",
+        f"HubSpot POST {endpoint} returned HTTP {response.status_code}{detail}",
         retry_after,
     )
 
