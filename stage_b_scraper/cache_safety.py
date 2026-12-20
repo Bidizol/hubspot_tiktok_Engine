@@ -512,7 +512,29 @@ def save_and_load_cache_safe(cache_dir: Path, worker_id: int, video_id: str, com
                     if cursor < previous_cursor:
                         return None, "Refusing checkpoint regression: cursor moved backwards"
                     if batch_number == previous_batch and comments != existing.get("comments", []):
-                        return None, "Checkpoint lock conflict: divergent data at the same batch position"
+                        existing_comments = existing.get("comments", [])
+                        appended_comments = comments[len(existing_comments):]
+                        existing_ids = {
+                            str(comment.get("cid"))
+                            for comment in existing_comments
+                            if comment.get("cid") is not None
+                        }
+                        appended_ids = [
+                            str(comment.get("cid"))
+                            for comment in appended_comments
+                            if comment.get("cid") is not None
+                        ]
+                        valid_final_append = (
+                            is_final
+                            and completion_state == "COMPLETE"
+                            and len(comments) > len(existing_comments)
+                            and comments[:len(existing_comments)] == existing_comments
+                            and len(appended_ids) == len(appended_comments)
+                            and len(appended_ids) == len(set(appended_ids))
+                            and not existing_ids.intersection(appended_ids)
+                        )
+                        if not valid_final_append:
+                            return None, "Checkpoint lock conflict: divergent data at the same batch position"
                     if len(comments) < len(existing.get("comments", [])):
                         return None, "Refusing checkpoint regression: collected comment count decreased"
             new_data = _build_cache_data(worker_id, str(video_id), comments, seen_cids,

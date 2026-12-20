@@ -1370,18 +1370,32 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             raise PaginationStop(run_control.stop_reason or "run_stop_requested")
 
         if raw_collection:
-            # Store every API item verbatim; these standard fields only form a
-            # tolerant envelope for the existing export writer.
+            # Store every API item verbatim. Best-effort normalized identity
+            # fields keep Stage C attribution/deduplication compatible; failure
+            # to normalize must never reject the original raw payload.
             if isinstance(comment, dict):
                 raw_id = comment.get("cid")
                 raw_text = comment.get("text")
+                try:
+                    identity_fields = platform_adapter.normalize_comment(video_id, comment)
+                except Exception:
+                    identity_fields = {}
                 normalized = {
                     "platform": "tiktok",
                     "video_id": str(video_id),
                     "comment_id": str(raw_id) if raw_id not in (None, "") else None,
+                    "user_id": identity_fields.get("user_id"),
+                    "username": identity_fields.get("username"),
+                    "nickname": identity_fields.get("nickname"),
                     "text": raw_text if isinstance(raw_text, str) else (
                         str(raw_text) if isinstance(raw_text, (int, float)) and not isinstance(raw_text, bool) else ""
                     ),
+                    "likes": identity_fields.get("likes"),
+                    "reply_count": identity_fields.get("reply_count"),
+                    "created_at_epoch": identity_fields.get("created_at_epoch"),
+                    "created_at_utc": identity_fields.get("created_at_utc"),
+                    "parent_comment_id": identity_fields.get("parent_comment_id"),
+                    "is_reply": identity_fields.get("is_reply", False),
                     "raw_record": comment,
                     "raw_collection_record": True,
                 }
@@ -1390,6 +1404,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                     "platform": "tiktok",
                     "video_id": str(video_id),
                     "comment_id": None,
+                    "user_id": None,
+                    "username": None,
+                    "nickname": None,
                     "text": "",
                     "raw_record": comment,
                     "raw_collection_record": True,
@@ -1583,6 +1600,122 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
+    # Weekend Testing only: collect replies after top-level pagination.
+    reply_records_retained = 0
+    duplicate_reply_ids_skipped = 0
+    reply_parent_errors = 0
+    reply_pages = 0
+    top_level_records_retained = len(all_comments)
+
+    if raw_collection and __import__("os").environ.get(
+        "STAGE_B_COLLECT_REPLIES"
+    ) == "1":
+        top_level_snapshot = list(all_comments)
+        known_ids = {
+            str(item.get("comment_id"))
+            for item in all_comments
+            if isinstance(item, dict)
+            and item.get("comment_id") not in (None, "")
+        }
+
+        parents = []
+        for item in top_level_snapshot:
+            if not isinstance(item, dict):
+                continue
+            raw_parent = item.get("raw_record")
+            if not isinstance(raw_parent, dict):
+                continue
+            parent_id = raw_parent.get("cid")
+            if parent_id in (None, ""):
+                continue
+
+            reply_count = item.get("reply_count")
+            if reply_count is None:
+                reply_count = raw_parent.get(
+                    "reply_comment_total", raw_parent.get("reply_count", 0)
+                )
+            try:
+                reply_count = int(reply_count or 0)
+            except (TypeError, ValueError):
+                reply_count = 0
+
+            if reply_count > 0:
+                parents.append(str(parent_id))
+
+        safe_print(
+            f" [W{worker_id}] WEEKEND REPLIES: "
+            f"{len(parents)} parent comments have replies."
+        )
+
+        for parent_id in parents:
+            if run_control.stop_event.is_set():
+                break
+
+            reply_cursor = 0
+            seen_cursors = set()
+
+            for _ in range(100):
+                if run_control.stop_event.is_set():
+                    break
+
+                try:
+                    batch = platform_adapter.fetch_reply_page(
+                        parent_comment_id=parent_id,
+                        cursor=reply_cursor,
+                        token=token_manager.get_token(),
+                    )
+                except Exception as error:
+                    safe_print(
+                        f" [W{worker_id}] Reply request failed "
+                        f"for parent {parent_id}: {error}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                if batch.get("error"):
+                    safe_print(
+                        f" [W{worker_id}] Reply API error "
+                        f"for parent {parent_id}: {batch.get('error')}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                reply_pages += 1
+                for reply in batch.get("comments", []):
+                    if not isinstance(reply, dict):
+                        continue
+                    reply_id = reply.get("cid")
+                    if reply_id in (None, ""):
+                        continue
+
+                    reply_id = str(reply_id)
+                    if reply_id in known_ids:
+                        duplicate_reply_ids_skipped += 1
+                        continue
+
+                    known_ids.add(reply_id)
+                    if retain_comment(reply):
+                        reply_records_retained += 1
+
+                if batch.get("has_more") not in (True, 1, "1"):
+                    break
+
+                next_cursor = batch.get("next_cursor")
+                try:
+                    next_cursor = int(next_cursor)
+                except (TypeError, ValueError):
+                    reply_parent_errors += 1
+                    break
+
+                if next_cursor <= reply_cursor or next_cursor in seen_cursors:
+                    reply_parent_errors += 1
+                    break
+
+                seen_cursors.add(reply_cursor)
+                reply_cursor = next_cursor
+
+    top_level_records_retained = len(all_comments) - reply_records_retained
+
     # A partial/failed pagination result must never be saved as complete.
 
     saved_path, save_error = save_and_load_cache_safe(
@@ -1634,6 +1767,11 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         "total_comments": len(all_comments),
 
         "raw_records_retained": len(all_comments) if raw_collection else None,
+        "top_level_records_retained": top_level_records_retained if raw_collection else None,
+        "reply_records_retained": reply_records_retained if raw_collection else None,
+        "duplicate_reply_ids_skipped": duplicate_reply_ids_skipped if raw_collection else None,
+        "reply_parent_errors": reply_parent_errors if raw_collection else None,
+        "reply_pages": reply_pages if raw_collection else None,
 
         "collection_mode": "raw_no_dedupe" if raw_collection else "normalized_deduplicated",
 
