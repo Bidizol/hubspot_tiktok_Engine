@@ -382,6 +382,7 @@ def run(args) -> int:
                     f"campaign={campaign['campaign_id']} name={campaign['name']!r}: {error}"
                 )
                 if not args.dry_run:
+                    failures += 1
                     update_campaign(conn, campaign["campaign_id"], "failed",
                                     f"CAMPAIGN_VALIDATION_ERROR: {str(error)[:850]}")
                 continue
@@ -492,21 +493,28 @@ def run(args) -> int:
                         f"Stage C starting immediately after Stage B: "
                         f"campaign={campaign['campaign_id']}"
                     )
-                    stage_c_result = subprocess.run(
-                        stage_c_command,
-                        cwd=str(ROOT),
-                        env=stage_c_env,
-                        check=False,
-                    )
-                    if stage_c_result.returncode == 0:
-                        print(
-                            f"Stage C completed: campaign={campaign['campaign_id']}"
+                    try:
+                        stage_c_result = subprocess.run(
+                            stage_c_command,
+                            cwd=str(ROOT),
+                            env=stage_c_env,
+                            check=False,
                         )
-                    else:
+                        if stage_c_result.returncode == 0:
+                            print(
+                                f"Stage C completed: campaign={campaign['campaign_id']}"
+                            )
+                        else:
+                            stage_c_failures += 1
+                            print(
+                                f"Stage C FAILED: campaign={campaign['campaign_id']} "
+                                f"exit_code={stage_c_result.returncode}"
+                            )
+                    except OSError as stage_c_error:
                         stage_c_failures += 1
                         print(
-                            f"Stage C FAILED: campaign={campaign['campaign_id']} "
-                            f"exit_code={stage_c_result.returncode}"
+                            f"Stage C could not start: campaign={campaign['campaign_id']} "
+                            f"error={type(stage_c_error).__name__}: {stage_c_error}"
                         )
 
             except Exception as error:
