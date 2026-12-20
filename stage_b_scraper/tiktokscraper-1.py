@@ -484,6 +484,13 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
 
 
 
+def persist_checkpoint_for_mode(raw_collection: bool, **checkpoint_args):
+    """Do not persist a second comments dataset in raw campaign collection mode."""
+    if raw_collection:
+        return None, None
+    return save_and_load_cache_safe(**checkpoint_args)
+
+
 def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, batch_number: int, cursor: int, is_final: bool = False):
 
     """Compatibility wrapper for the single versioned checkpoint writer."""
@@ -522,7 +529,7 @@ def export_run_results(results: list, run_id: str | None = None, run_metadata: d
 
 
 
-def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False) -> dict:
+def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str | None = None, run_control: RunControl | None = None, raw_collection: bool = False, export_outputs: bool = True) -> dict:
 
     """Run bounded video work and persist structured operational telemetry."""
 
@@ -533,6 +540,10 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
     if not isinstance(raw_collection, bool):
 
         raise ValueError("raw_collection must be a boolean")
+
+    if not isinstance(export_outputs, bool):
+
+        raise ValueError("export_outputs must be a boolean")
 
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or not 1 <= max_workers <= 16:
 
@@ -915,51 +926,73 @@ def scrape_videos_and_export(video_jobs: list, max_workers: int = 3, run_id: str
 
     monitor_snapshot = monitor.snapshot()
 
-    try:
+    if export_outputs:
 
-        outputs = export_run_results(
+        try:
 
-            results, run_id=run_id,
+            outputs = export_run_results(
 
-            run_metadata={
+                results, run_id=run_id,
 
-                "max_workers": max_workers, "max_pending_jobs": max_pending,
+                run_metadata={
 
-                "requested_video_jobs": len(normalized_jobs),
+                    "max_workers": max_workers, "max_pending_jobs": max_pending,
 
-                "interrupted": run_control.is_stopped(),
+                    "requested_video_jobs": len(normalized_jobs),
 
-                "stop_reason": run_control.stop_reason,
+                    "interrupted": run_control.is_stopped(),
 
-                "max_run_comments": run_control.max_comments,
+                    "stop_reason": run_control.stop_reason,
 
-                "comments_reserved": run_control.comments_reserved,
+                    "max_run_comments": run_control.max_comments,
 
-                "monitoring": monitor_snapshot,
+                    "comments_reserved": run_control.comments_reserved,
 
-            },
+                    "monitoring": monitor_snapshot,
+
+                },
+
+            )
+
+        except Exception as error:
+
+            monitor.record_error("output_writer", "export_run_results", error)
+
+            raise
+
+
+
+        monitor.record_event(
+
+            "run_outputs_written", component="output_writer",
+
+            output_dir=outputs.get("output_dir"), summary_path=outputs.get("summary_path"),
+
+            json_path=outputs.get("json_path"), csv_path=outputs.get("csv_path"),
+
+            total_comments=outputs.get("total_comments"),
 
         )
 
-    except Exception as error:
+    else:
 
-        monitor.record_error("output_writer", "export_run_results", error)
+        outputs = {
 
-        raise
+            "output_dir": None, "json_path": None, "csv_path": None,
 
+            "summary_path": None, "total_videos": len(results),
 
+            "total_comments": total_comments,
 
-    monitor.record_event(
+        }
 
-        "run_outputs_written", component="output_writer",
+        monitor.record_event(
 
-        output_dir=outputs.get("output_dir"), summary_path=outputs.get("summary_path"),
+            "run_outputs_skipped", component="output_writer",
 
-        json_path=outputs.get("json_path"), csv_path=outputs.get("csv_path"),
+            reason="campaign_json_is_authoritative", total_comments=total_comments,
 
-        total_comments=outputs.get("total_comments"),
-
-    )
+        )
 
     monitor.record_event(
 
@@ -1472,7 +1505,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         candidate_batch = base_batch_number + batch_info["batch_number"]
 
-        _, save_error = save_and_load_cache_safe(
+        _, save_error = persist_checkpoint_for_mode(
+
+            raw_collection,
 
             cache_dir=CACHE_DIR,
 
@@ -1718,7 +1753,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
     # A partial/failed pagination result must never be saved as complete.
 
-    saved_path, save_error = save_and_load_cache_safe(
+    saved_path, save_error = persist_checkpoint_for_mode(
+
+        raw_collection,
 
         cache_dir=CACHE_DIR,
 
