@@ -46,7 +46,7 @@ class WeekendRawCollectionTests(unittest.TestCase):
         self.assertEqual(payload["_campaign"]["campaign_id"], "campaign-1")
         self.assertEqual(list(destination.parent.glob("*.tmp")), [])
 
-    def test_raw_collection_does_not_write_or_load_a_duplicate_checkpoint(self):
+    def test_raw_collection_does_not_write_a_duplicate_checkpoint(self):
         with patch.object(_RAW_ENGINE, "save_and_load_cache_safe") as checkpoint_writer:
             result = _RAW_ENGINE.persist_checkpoint_for_mode(
                 True,
