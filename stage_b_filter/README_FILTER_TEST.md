@@ -13,17 +13,15 @@ From the repository root:
 PYTHONPATH=stage_b_filter venv/bin/python3 stage_b_filter/run_mercedes_keyword_test.py
 ```
 
-The runner reuses the copied TikTok adapter and top-level cursor paginator. It first fetches top-level comments through `/api/comment/list/`, then performs a separate reply pass through `/api/comment/list/reply/`.
+The runner uses the copied TikTok adapter and top-level cursor paginator. It fetches top-level comments through TikTok's comment-list endpoint only. Reply discovery and reply requests are not part of this experiment.
 
-For the reply pass, it selects top-level parent comments whose reply count is positive. Each parent has an independent reply cursor, starts at cursor zero, requests replies in pages of 20 through the copied adapter, and is bounded to 100 pages per parent. Reply requests use a freshly obtained token. A failed parent reply request is recorded and does not prevent later parents from being attempted.
+Each top-level comment is checked as its page is processed. Only comments matching the configured phrase are retained in memory and written to `stage_b_filter/test_output/*.json`. Each match includes its page number, matched keyword, comment ID, normalized fields, and original API record.
 
-The same keyword filter is applied to top-level comments and replies. Only matching comments are retained in memory and written to `test_output/*.json`. Output records identify whether a match came from a top-level comment or a reply, and reply records include their parent comment ID and reply page number.
+A page with zero matches does not stop pagination. The callback reports each valid API record as processed, independently of whether it was retained, so the paginator's no-progress safeguards are not confused by keyword filtering.
 
-**No comment-ID deduplication is performed.** Repeated matching comment IDs are retained as received, including repetitions across pages or parent reply requests. This is intentional for this experiment.
+No comment-ID deduplication is performed. Repeated matching records are retained as received.
 
-A top-level page with zero matches does not stop pagination. The callback reports each valid API record as processed, independently of whether it was retained, so the paginator's no-progress safeguards are not confused by keyword filtering.
-
-Nonmatching comments are not retained in the output. They are still fetched from TikTok: local filtering cannot reduce TikTok requests or bytes downloaded because TikTok returns each page before text matching occurs.
+Nonmatching comments are not retained in the output. They are still fetched from TikTok: local filtering does not reduce TikTok requests or bytes downloaded because TikTok returns each page before local text matching occurs.
 
 ## Isolation guarantees
 
