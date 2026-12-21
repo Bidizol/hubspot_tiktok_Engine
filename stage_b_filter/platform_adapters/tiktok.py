@@ -159,10 +159,31 @@ class TikTokAdapter(PlatformAdapter):
         if not isinstance(comments, list):
             return {"error": "comments_field_invalid"}
 
+        if "has_more" not in data:
+            return {"error": "has_more_field_missing"}
+
+        has_more = data.get("has_more")
+        valid_has_more = (
+            has_more is True
+            or has_more is False
+            or (isinstance(has_more, int) and not isinstance(has_more, bool) and has_more in (0, 1))
+            or (isinstance(has_more, str) and has_more.strip().lower() in {"0", "1", "true", "false"})
+        )
+        if not valid_has_more:
+            return {"error": "has_more_field_invalid"}
+
+        more_is_true = (
+            has_more is True
+            or (isinstance(has_more, int) and not isinstance(has_more, bool) and has_more == 1)
+            or (isinstance(has_more, str) and has_more.strip().lower() in {"1", "true"})
+        )
+        if more_is_true and "cursor" not in data:
+            return {"error": "cursor_field_missing"}
+
         return {
             "http_status": response.status_code,
             "comments": comments,
-            "has_more": data.get("has_more", 0),
+            "has_more": has_more,
             "next_cursor": data.get("cursor"),
             "reported_total": data.get("total"),
             "error": None,
