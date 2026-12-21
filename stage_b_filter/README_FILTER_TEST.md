@@ -1,9 +1,9 @@
-# Stage B Filter — Mercedes-Benz keyword test
+# Stage B Filter — Galaxy S26 Ultra keyword test
 
 This temporary, isolated experiment is restricted to one public TikTok video and a configured keyword list:
 
-- URL: https://www.tiktok.com/@mercedesbenz/video/7702012029770550560
-- Keywords: `how much` (case-insensitive phrase substring; repeated whitespace is normalized)
+- URL: https://www.tiktok.com/@techlunar/video/7687260350688857377
+- Keywords: `Samsung` (case-insensitive phrase substring; repeated whitespace is normalized)
 
 ## Run
 
