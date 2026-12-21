@@ -33,7 +33,7 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 
 def validate_fixed_target() -> None:
     parsed = urlsplit(VIDEO_URL)
-    match = re.fullmatch(r"/@mercedesbenz/video/(\\d+)", parsed.path)
+    match = re.fullmatch(r"/@mercedesbenz/video/(\d+)", parsed.path)
     if parsed.scheme != "https" or parsed.hostname != "www.tiktok.com":
         raise ValueError("The fixed target must remain the Mercedes-Benz TikTok URL.")
     if not match or match.group(1) != VIDEO_ID:
@@ -79,12 +79,12 @@ def main() -> int:
 
     matched_comments: list[dict] = []
     page_summaries: list[dict] = []
+    started_at = datetime.now(timezone.utc).isoformat()
 
     def inspect_comment(source_record: dict) -> bool:
-        # This callback is invoked as each fetched page is processed.
-        # Returning True means the valid API record was processed; it does
-        # NOT mean it was retained. This keeps pagination progress separate
-        # from keyword matches, so nonmatching pages cannot stop pagination.
+        # Called as each fetched page is processed. True means the valid API
+        # record was processed, not retained. This keeps pagination progress
+        # separate from matches, so nonmatching pages cannot stop pagination.
         raw_text = source_record.get("text")
         comment_text = raw_text if isinstance(raw_text, str) else str(raw_text or "")
         page_number = paginator.metadata.batch_number + 1
@@ -140,7 +140,7 @@ def main() -> int:
         "author": AUTHOR,
         "keyword": KEYWORD,
         "matching_rule": "case-insensitive substring",
-        "started_at_utc": None,
+        "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "pagination_outcome": result.outcome.name,
         "pagination_stop_reason": result.metadata.stop_reason,
@@ -157,7 +157,7 @@ def main() -> int:
     )
     temporary_path = output_path.with_suffix(".json.tmp")
     temporary_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\\n",
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n",
         encoding="utf-8",
     )
     temporary_path.replace(output_path)
