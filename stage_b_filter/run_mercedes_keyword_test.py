@@ -52,9 +52,9 @@ def find_keyword_matches(comment_text: str) -> list[str]:
 
 def get_reply_count(source_record: dict) -> int:
     """Read the parent comment's reply count using TikTok's known field names."""
-    raw_count = source_record.get(
-        "reply_comment_total", source_record.get("reply_count", 0)
-    )
+    raw_count = source_record.get("reply_comment_total")
+    if raw_count is None:
+        raw_count = source_record.get("reply_count", 0)
     try:
         return max(0, int(raw_count or 0))
     except (TypeError, ValueError):
