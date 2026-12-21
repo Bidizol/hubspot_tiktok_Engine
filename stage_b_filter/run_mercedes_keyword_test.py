@@ -26,7 +26,7 @@ from token_manager import TokenManager
 # Fixed test scope: do not accept a campaign list or alternate URL.
 VIDEO_URL = "https://www.tiktok.com/@mercedesbenz/video/7702012029770550560"
 VIDEO_ID = "7702012029770550560"
-KEYWORD = "how much"
+KEYWORDS = ("how much",)
 AUTHOR = "mercedesbenz"
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 
@@ -38,6 +38,15 @@ def validate_fixed_target() -> None:
         raise ValueError("The fixed target must remain the Mercedes-Benz TikTok URL.")
     if not match or match.group(1) != VIDEO_ID:
         raise ValueError("The fixed URL and video ID do not match.")
+
+
+def find_keyword_matches(comment_text: str) -> list[str]:
+    """Return configured phrases found in a comment, ignoring case/whitespace."""
+    normalized_text = " ".join(comment_text.split()).casefold()
+    return [
+        keyword for keyword in KEYWORDS
+        if " ".join(keyword.split()).casefold() in normalized_text
+    ]
 
 
 def main() -> int:
@@ -89,10 +98,12 @@ def main() -> int:
         comment_text = raw_text if isinstance(raw_text, str) else str(raw_text or "")
         page_number = paginator.metadata.batch_number + 1
 
-        if KEYWORD.casefold() in comment_text.casefold():
+        matched_keywords = find_keyword_matches(comment_text)
+        if matched_keywords:
             normalized = adapter.normalize_comment(VIDEO_ID, source_record)
             matched_comments.append({
                 "page_number": page_number,
+                "matched_keywords": matched_keywords,
                 "comment_id": normalized.get("comment_id"),
                 "text": comment_text,
                 "normalized": normalized,
@@ -123,7 +134,7 @@ def main() -> int:
         )
 
     logging.info("Starting fixed target: %s", VIDEO_URL)
-    logging.info("Keyword filter: %r (case-insensitive)", KEYWORD)
+    logging.info("Keyword filters: %r (case-insensitive)", KEYWORDS)
 
     result = paginator.run(
         initial_cursor=0,
@@ -138,8 +149,8 @@ def main() -> int:
         "video_url": VIDEO_URL,
         "video_id": VIDEO_ID,
         "author": AUTHOR,
-        "keyword": KEYWORD,
-        "matching_rule": "case-insensitive substring",
+        "keywords": list(KEYWORDS),
+        "matching_rule": "case-insensitive phrase substring after whitespace normalization",
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "pagination_outcome": result.outcome.name,
