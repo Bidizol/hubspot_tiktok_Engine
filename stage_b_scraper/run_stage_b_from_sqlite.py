@@ -117,6 +117,9 @@ def load_engine(data_dir: str | None = None):
         os.environ["OUTPUT_DIR"] = str(data_root / "results")
         os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
         os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
+    else:
+        # Keep resumable raw-collection checkpoints separate from legacy caches.
+        os.environ["CACHE_DIR"] = str(STAGE_B_DIR / "cache_raw_collection")
     if not ENGINE_FILE.is_file():
         raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
     sys.path.insert(0, str(STAGE_B_DIR))
