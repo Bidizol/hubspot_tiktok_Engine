@@ -2,6 +2,7 @@
 
 Schema creation belongs exclusively to the central versioned migration.
 These functions require an existing transaction/connection and never perform DDL.
+The scope includes portal and campaign identity to prevent cross-tenant suppression.
 """
 
 from __future__ import annotations
@@ -19,13 +20,23 @@ def keyword_scope_json(keywords: Iterable[str]) -> str:
     return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
 
 
-def load_processed_comment_ids(
-    conn: sqlite3.Connection, video_id: str, keywords: Iterable[str]
-) -> set[str]:
+def _scope_values(portal_id: str, campaign_id: str, video_id: str, keywords: Iterable[str]):
+    portal = str(portal_id).strip()
+    campaign = str(campaign_id).strip()
     video = str(video_id).strip()
-    if not video:
-        raise ValueError("Ignore List requires a video ID")
-    scope = keyword_scope_json(keywords)
+    if not portal or not campaign or not video:
+        raise ValueError("Ignore List scope requires portal, campaign and video IDs")
+    return portal, campaign, video, keyword_scope_json(keywords)
+
+
+def load_processed_comment_ids(
+    conn: sqlite3.Connection,
+    portal_id: str,
+    campaign_id: str,
+    video_id: str,
+    keywords: Iterable[str],
+) -> set[str]:
+    scope = _scope_values(portal_id, campaign_id, video_id, keywords)
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
     ).fetchone()
@@ -34,25 +45,24 @@ def load_processed_comment_ids(
     rows = conn.execute(
         """
         SELECT comment_id FROM ignore_list_comment_ids
-        WHERE video_id = ? AND keyword_json = ?
+        WHERE portal_id = ? AND campaign_id = ? AND video_id = ? AND keyword_json = ?
         """,
-        (video, scope),
+        scope,
     )
     return {str(row[0]) for row in rows}
 
 
 def record_processed_comment_ids(
     conn: sqlite3.Connection,
+    portal_id: str,
+    campaign_id: str,
     video_id: str,
     keywords: Iterable[str],
     comment_ids: Iterable[str],
     now_utc: str | None = None,
 ) -> int:
     """Insert processed IDs using the caller's transaction; never commit here."""
-    video = str(video_id).strip()
-    if not video:
-        raise ValueError("Ignore List requires a video ID")
-    scope = keyword_scope_json(keywords)
+    scope = _scope_values(portal_id, campaign_id, video_id, keywords)
     normalized = set()
     for value in comment_ids:
         if value is None:
@@ -68,26 +78,26 @@ def record_processed_comment_ids(
     conn.execute(
         """
         INSERT OR IGNORE INTO ignore_list_scopes
-            (video_id, keyword_json, updated_at_utc)
-        VALUES (?, ?, ?)
+            (portal_id, campaign_id, video_id, keyword_json, updated_at_utc)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (video, scope, now),
+        (*scope, now),
     )
     before = conn.total_changes
     conn.executemany(
         """
         INSERT OR IGNORE INTO ignore_list_comment_ids
-            (video_id, keyword_json, comment_id, first_seen_at_utc)
-        VALUES (?, ?, ?, ?)
+            (portal_id, campaign_id, video_id, keyword_json, comment_id, first_seen_at_utc)
+        VALUES (?, ?, ?, ?, ?, ?)
         """,
-        [(video, scope, value, now) for value in normalized],
+        [(*scope, value, now) for value in normalized],
     )
     inserted = conn.total_changes - before
     conn.execute(
         """
         UPDATE ignore_list_scopes SET updated_at_utc = ?
-        WHERE video_id = ? AND keyword_json = ?
+        WHERE portal_id = ? AND campaign_id = ? AND video_id = ? AND keyword_json = ?
         """,
-        (now, video, scope),
+        (now, *scope),
     )
     return inserted
