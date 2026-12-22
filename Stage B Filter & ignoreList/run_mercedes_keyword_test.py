@@ -36,6 +36,40 @@ REPLY_WORKERS = 2
 MAX_REPLY_PAGES_PER_PARENT = 500
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
+IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_samsung.json"
+
+
+def load_ignore_ids() -> set[str]:
+    """Load IDs from a prior complete run for this fixed video/keyword."""
+    if not IGNORE_LIST_PATH.exists():
+        return set()
+    data = json.loads(IGNORE_LIST_PATH.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or data.get("video_id") != VIDEO_ID
+        or data.get("keywords") != list(KEYWORDS)
+        or not isinstance(data.get("comment_ids"), list)
+        or any(not isinstance(value, str) or not value for value in data["comment_ids"])
+    ):
+        raise ValueError(f"Ignore List is invalid or belongs to another target: {IGNORE_LIST_PATH}")
+    return set(data["comment_ids"])
+
+
+def save_ignore_ids(comment_ids: set[str]) -> None:
+    """Atomically persist only matching comment IDs after a complete scan."""
+    payload = {
+        "schema_version": 1,
+        "video_id": VIDEO_ID,
+        "keywords": list(KEYWORDS),
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "comment_ids": sorted(comment_ids),
+    }
+    temporary_path = IGNORE_LIST_PATH.with_suffix(".json.tmp")
+    temporary_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temporary_path.replace(IGNORE_LIST_PATH)
 
 
 def validate_fixed_target() -> None:
@@ -181,6 +215,8 @@ def collect_parent_replies(
 def main() -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    ignored_ids_before_run = load_ignore_ids()
+    logging.info("Persistent Ignore List loaded: %d IDs", len(ignored_ids_before_run))
 
     logging.basicConfig(
         level=logging.INFO,
@@ -335,6 +371,21 @@ def main() -> int:
         item["record_index"],
     ))
 
+    # Ignore IDs from earlier completed runs only. Repeated IDs within this
+    # run remain in the output, preserving the baseline test's semantics.
+    new_matches = [
+        item for item in all_matches
+        if not item.get("comment_id")
+        or str(item["comment_id"]) not in ignored_ids_before_run
+    ]
+    existing_matches_ignored = len(all_matches) - len(new_matches)
+    new_ids = {
+        str(item["comment_id"])
+        for item in new_matches
+        if item.get("comment_id")
+    }
+    updated_ignore_ids = ignored_ids_before_run | new_ids
+
     finished_at = datetime.now(timezone.utc).isoformat()
     reply_pages_requested = sum(
         item["pages_requested"] for item in reply_results
@@ -359,7 +410,8 @@ def main() -> int:
             "reply_collection": "concurrent across parent comments; sequential within each parent",
             "reply_workers": REPLY_WORKERS,
             "max_reply_pages_per_parent": MAX_REPLY_PAGES_PER_PARENT,
-            "comment_id_deduplication": False,
+            "comment_id_deduplication_within_run": False,
+            "persistent_ignore_list": str(IGNORE_LIST_PATH),
         },
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
@@ -378,8 +430,15 @@ def main() -> int:
         },
         "top_level_matches_retained": len(top_level_matches),
         "reply_matches_retained": len(reply_matches),
-        "total_matches_retained": len(all_matches),
-        "comments": all_matches,
+        "matching_records_seen": len(all_matches),
+        "ignore_list_ids_loaded": len(ignored_ids_before_run),
+        "existing_matching_records_ignored": existing_matches_ignored,
+        "new_matching_records_retained": len(new_matches),
+        "new_unique_matching_ids": len(new_ids),
+        "ignore_list_total_ids_after_run": len(updated_ignore_ids) if reply_collection_complete else len(ignored_ids_before_run),
+        "ignore_list_updated": reply_collection_complete,
+        "total_matches_retained": len(new_matches),
+        "comments": new_matches,
     }
 
     output_path = OUTPUT_DIR / (
@@ -393,6 +452,18 @@ def main() -> int:
         encoding="utf-8",
     )
     temporary_path.replace(output_path)
+
+    if reply_collection_complete:
+        save_ignore_ids(updated_ignore_ids)
+        logging.info(
+            "Ignore List updated: loaded=%d, ignored=%d, new_ids=%d, total=%d",
+            len(ignored_ids_before_run),
+            existing_matches_ignored,
+            len(new_ids),
+            len(updated_ignore_ids),
+        )
+    else:
+        logging.warning("Collection incomplete; Ignore List was not updated.")
 
     logging.info(
         "Finished: top_level_outcome=%s, top_pages=%d, top_records=%d, "
