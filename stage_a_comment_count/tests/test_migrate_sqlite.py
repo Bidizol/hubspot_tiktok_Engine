@@ -39,8 +39,8 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
                 error TEXT
             );
             INSERT INTO campaigns_sync (
-                campaign_id, portal_id, name, url, total_comments_count, synced_at
-            ) VALUES ('campaign-1', 'portal-1', 'Demo', 'https://tiktok.com/@demo/video/1', 12, 'now');
+                campaign_id, portal_id, name, url, keywords, total_comments_count, synced_at
+            ) VALUES ('campaign-1', 'portal-1', 'Demo', 'https://tiktok.com/@demo/video/1', 'price', 12, 'now');
             INSERT INTO metrics_v2 (ts, url, status, comment_count)
             VALUES ('now', 'https://tiktok.com/@demo/video/1', 'ok', 12);
             PRAGMA user_version = 1;
@@ -70,7 +70,7 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         self.assertEqual(migrate(self.db, apply=True), 0)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             row = conn.execute(
                 "SELECT campaign_id, total_comments_count FROM campaigns_sync"
             ).fetchone()
@@ -96,7 +96,49 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_sync_state_v2'"
             ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_scopes'"
+            ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
+            ).fetchone())
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        finally:
+            conn.close()
+
+    def test_v2_migration_backfills_existing_lead_comment_ids(self):
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                """
+                INSERT INTO comment_leads (
+                    campaign_id, external_id, tiktok_comment_id, portal_id,
+                    comment_text, matched_keyword, created_at, updated_at
+                ) VALUES ('campaign-1', 'external-1', 'existing-comment-1',
+                          'portal-1', 'What is the price?', 'price', 'now', 'now')
+                """
+            )
+            conn.execute("DROP TABLE ignore_list_comment_ids")
+            conn.execute("DROP TABLE ignore_list_scopes")
+            conn.execute("PRAGMA user_version = 2")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute(
+                """
+                SELECT portal_id, campaign_id, video_id, keyword_json, comment_id
+                  FROM ignore_list_comment_ids
+                """
+            ).fetchone()
+            self.assertEqual(
+                row,
+                ("portal-1", "campaign-1", "1", '["price"]', "existing-comment-1"),
+            )
         finally:
             conn.close()
 
@@ -105,7 +147,7 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         self.assertEqual(migrate(self.db, apply=True), 0)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM campaigns_sync").fetchone()[0], 1)
         finally:
             conn.close()

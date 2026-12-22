@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from stage_cd_ingest.migrate_stage_c import migrate
@@ -152,6 +153,12 @@ class StageCTest(unittest.TestCase):
                 """
             ).fetchall()
             self.assertEqual(len(rows), 2)
+            processed_ids = {
+                row[0] for row in conn.execute(
+                    "SELECT comment_id FROM ignore_list_comment_ids"
+                ).fetchall()
+            }
+            self.assertEqual(processed_ids, {"comment-1", "comment-2"})
             first = next(row for row in rows if row["tiktok_comment_id"] == "comment-1")
             self.assertEqual(first["matched_keyword"], "nike")
             self.assertEqual(first["sync_status"], "pending")
@@ -165,6 +172,32 @@ class StageCTest(unittest.TestCase):
             self.assertEqual(campaign["stage_c_status"], "completed")
             self.assertEqual(campaign["matching_comments_count"], 2)
             self.assertEqual(campaign["new_leads_count"], 2)
+        finally:
+            conn.close()
+
+    def test_ignore_list_failure_rolls_back_local_leads(self):
+        conn = self.connect()
+        try:
+            with patch(
+                "stage_cd_ingest.stage_c.record_processed_comment_ids",
+                side_effect=RuntimeError("simulated Ignore List write failure"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Ignore List write failure"):
+                    process_campaign(conn, self.campaign_row(), self.content)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM comment_leads").fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM ignore_list_comment_ids").fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT stage_c_status FROM campaigns_sync WHERE campaign_id='campaign-1'"
+                ).fetchone()[0],
+                "pending",
+            )
         finally:
             conn.close()
 

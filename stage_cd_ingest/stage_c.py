@@ -13,7 +13,6 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -21,6 +20,12 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import record_processed_comment_ids
+from keyword_matching import matching_keywords, parse_keywords
+
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 DEFAULT_CONTENT_DIR = ROOT / "Content"
 ACTIVE_STATUS = "active"
@@ -37,22 +42,6 @@ def safe_component(value: Any, label: str) -> str:
     return value
 
 
-def parse_keywords(raw: str | None) -> list[str]:
-    """Parse comma/newline-separated keywords, preserving first-seen order."""
-    if not raw:
-        return []
-    parts = re.split(r"[,\r\n]+", str(raw))
-    result: list[str] = []
-    seen: set[str] = set()
-    for part in parts:
-        keyword = part.strip()
-        key = keyword.casefold()
-        if keyword and key not in seen:
-            seen.add(key)
-            result.append(keyword)
-    return result
-
-
 def comment_external_id(campaign_id: str, comment: dict[str, Any]) -> str:
     """Preserve the existing Supabase uniqueness rule for campaign/user/text."""
     username = str(comment.get("username") or "").strip()
@@ -66,28 +55,6 @@ def comment_external_id(campaign_id: str, comment: dict[str, Any]) -> str:
     return hashlib.sha256(
         f"{campaign_id}:{identity_user}:{text}".encode("utf-8")
     ).hexdigest()[:32]
-
-
-def matching_keywords(text: str, keywords: list[str]) -> list[str]:
-    """Match whole words or phrases, not arbitrary substrings.
-
-    Whitespace inside a configured phrase may span spaces, tabs, or newlines.
-    Unicode-aware word boundaries prevent e.g. "how" matching "show" or
-    "somehow", while still matching punctuation-delimited words such as
-    "#how" and "how?".
-    """
-    folded = text.casefold()
-    matched: list[str] = []
-    for keyword in keywords:
-        tokens = keyword.casefold().split()
-        if not tokens:
-            continue
-        pattern = re.compile(
-            r"(?<!\w)" + r"\s+".join(re.escape(token) for token in tokens) + r"(?!\w)"
-        )
-        if pattern.search(folded):
-            matched.append(keyword)
-    return matched
 
 
 def require_schema(conn: sqlite3.Connection) -> None:
@@ -135,6 +102,19 @@ def require_schema(conn: sqlite3.Connection) -> None:
     if missing:
         raise RuntimeError(
             "campaigns_sync is missing Stage C columns: " + ", ".join(missing)
+        )
+
+    ignore_tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    required_ignore_tables = {"ignore_list_scopes", "ignore_list_comment_ids"}
+    missing_ignore = sorted(required_ignore_tables - ignore_tables)
+    if missing_ignore:
+        raise RuntimeError(
+            "SQLite Ignore List schema is missing: " + ", ".join(missing_ignore)
+            + ". Apply schema migration v3 before running Stage C."
         )
 
 
@@ -305,6 +285,20 @@ def process_campaign(
                 ),
             )
             inserted += max(cursor.rowcount, 0)
+
+        # Commit processed TikTok IDs in the same transaction as the local leads.
+        # Stage B may exclude only IDs that Stage C has successfully recorded.
+        video_id = str(comments[0].get("video_id") or "").strip() if comments else ""
+        if video_id:
+            record_processed_comment_ids(
+                conn,
+                campaign["portal_id"],
+                campaign["campaign_id"],
+                video_id,
+                keywords,
+                (comment.get("comment_id") for comment, _found, _external_id in matched),
+                now_utc=now,
+            )
 
         # This campaign field is a cumulative total of unique local leads.
         # The per-run delta is returned separately as new_local_leads.

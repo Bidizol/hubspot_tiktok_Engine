@@ -12,8 +12,8 @@
 ## Architecture
 
 1. **Stage A — `stage_a_comment_count/`**: synchronizes active campaigns from Supabase into SQLite, maintains campaign metadata and Content placeholders, checks public TikTok counts, and syncs count changes.
-2. **Stage B — `stage_b_scraper/`**: reads eligible active campaigns from SQLite, collects top-level comments and replies, and atomically writes the authoritative JSON to `Content/<portal_id>/<CampaignName>.json`.
-3. **Stage C — `stage_cd_ingest/`**: reads completed campaign JSON, applies buyer-intent keyword matching, stores deduplicated local leads, syncs leads to Supabase, runs the HubSpot deal worker, and reconciles verified deal outcomes to SQLite.
+2. **Stage B — `stage_b_scraper/`**: reads eligible campaign identity, TikTok URL, keywords and public count from SQLite; collects top-level comments and replies; applies the shared keyword matcher; excludes previously processed TikTok IDs; and atomically writes only new matching records to `Content/<portal_id>/<CampaignName>.json`.
+3. **Stage C — `stage_cd_ingest/`**: revalidates the keyword matches in campaign JSON, records local leads, and inserts their TikTok comment IDs into the SQLite Ignore List in the same transaction. It then syncs leads to Supabase, runs the HubSpot deal worker, and reconciles verified deal outcomes to SQLite.
 
 Full execution: `./run_pipeline.sh` from the repository root. One global `pipeline.lock` serializes the full run. Stage A failure stops downstream work. Stage B and Stage C campaign-level failures are reported while completed work continues downstream.
 
@@ -26,6 +26,7 @@ The following must never be committed or removed during code deployment:
 - SQLite database files and journal files.
 - `Content/` campaign JSON.
 - Logs, lock files, caches, generated scraper output, and backups.
+- Temporary raw collection checkpoints under `stage_b_scraper/cache_raw_collection/`; these are scoped to campaign/video/keyword/public-count and removed after the filtered campaign JSON and campaign status are committed. Interrupted reply collection replays replies from the last durable top-level checkpoint.
 
 `.gitignore` excludes these runtime paths. GitHub `main` is the application-code source of truth; Pi SQLite, Content, and environment configuration remain local.
 
@@ -34,6 +35,10 @@ The following must never be committed or removed during code deployment:
 - Raspberry Pi 3 Model B, Raspbian 12, Python 3.11; keep memory and CPU use conservative.
 - Do not run multiple pipeline stages concurrently; retain the global lock.
 - Stage B processes only active campaigns with pending/failed scrape state, one campaign at a time. Do not run it against all campaigns without checking the queue and confirming that the campaigns are intended to be processed.
+- Production Stage B requires central SQLite schema v3. Review and back up the database before applying the migration.
+- Stage B must not advance Ignore List IDs. Stage C owns that write, atomically with local lead insertion.
+- Preserve the same-run duplicate behaviour; do not add in-run comment-ID deduplication.
+- Filtering is currently post-collection. Do not claim it reduces TikTok API requests. The incremental pagination diagnostic records only aggregate order evidence after complete collection; it never enables early stopping. Require at least three consecutive successful live runs across more than one video, including substantial reply activity, and inspect every report. Any unsafe or inconclusive report blocks early stopping. Repeated clean observations are not a TikTok ordering guarantee; require a separate design review and explicit approval before changing pagination.
 - Never overwrite valid campaign JSON on a failed scrape.
 - Public comment counts must sync even when no leads are found.
 - Keep tenant isolation through `portal_id` and campaign identity.

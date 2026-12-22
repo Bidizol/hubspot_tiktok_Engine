@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
 """Central, additive SQLite migration runner.
 
-Version 1 is the existing campaign metadata baseline. Version 2 adds the
-Stage A tracking and engagement fields, Stage B output fields, and Stage C
-local lead-processing schema. Runtime stages must never execute DDL or change
-PRAGMA user_version.
+Version 1 is the campaign metadata baseline. Version 2 adds Stage A tracking,
+Stage B output fields, and Stage C lead processing. Version 3 adds the
+video/keyword-scoped Ignore List. Runtime stages never execute DDL.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = 2
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import record_processed_comment_ids
+from keyword_matching import parse_keywords
+
+VERSION = 3
 
 CAMPAIGN_COLUMNS = {
     "previous_total_comments_count": "INTEGER",
@@ -77,6 +85,29 @@ CREATE TABLE IF NOT EXISTS comment_leads (
     UNIQUE (campaign_id, external_id)
 )
 """
+CREATE_IGNORE_LIST_SQL = """
+CREATE TABLE IF NOT EXISTS ignore_list_scopes (
+    portal_id TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    keyword_json TEXT NOT NULL,
+    updated_at_utc TEXT,
+    PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json)
+);
+CREATE TABLE IF NOT EXISTS ignore_list_comment_ids (
+    portal_id TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    keyword_json TEXT NOT NULL,
+    comment_id TEXT NOT NULL CHECK (length(comment_id) > 0),
+    first_seen_at_utc TEXT NOT NULL,
+    PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json, comment_id),
+    FOREIGN KEY (portal_id, campaign_id, video_id, keyword_json)
+        REFERENCES ignore_list_scopes(portal_id, campaign_id, video_id, keyword_json)
+        ON DELETE CASCADE
+);
+"""
+
 INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_local_comment_leads_sync ON comment_leads(sync_status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_local_comment_leads_deal ON comment_leads(deal_status, next_retry_at)",
@@ -95,6 +126,55 @@ def _backup(conn: sqlite3.Connection, db_path: Path) -> Path:
     return backup_path
 
 
+def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
+    """Seed the Ignore List from existing local leads without copying comment text."""
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(comment_leads)")
+    }
+    required = {"campaign_id", "tiktok_comment_id"}
+    if not required.issubset(columns):
+        return 0
+
+    grouped: dict[tuple[str, str, str, str], tuple[list[str], set[str]]] = {}
+    rows = conn.execute(
+        """
+        SELECT cs.portal_id, cs.campaign_id, cs.url, cs.keywords, cl.tiktok_comment_id
+          FROM comment_leads AS cl
+          JOIN campaigns_sync AS cs ON cs.campaign_id = cl.campaign_id
+         WHERE cl.tiktok_comment_id IS NOT NULL
+           AND trim(CAST(cl.tiktok_comment_id AS TEXT)) <> ''
+        """
+    )
+    for row in rows:
+        url = str(row["url"] or "")
+        match = re.search(r"/video/(\d+)(?:[/?#]|$)", url)
+        if not match:
+            continue
+        video_id = match.group(1)
+        keywords = parse_keywords(row["keywords"])
+        if not keywords:
+            continue
+        keyword_json = json.dumps(
+            keywords, ensure_ascii=False, separators=(",", ":")
+        )
+        portal_id = str(row["portal_id"] or "").strip()
+        campaign_id = str(row["campaign_id"] or "").strip()
+        if not portal_id or not campaign_id:
+            continue
+        key = (portal_id, campaign_id, video_id, keyword_json)
+        if key not in grouped:
+            grouped[key] = (keywords, set())
+        grouped[key][1].add(str(row["tiktok_comment_id"]).strip())
+
+    now = datetime.now(timezone.utc).isoformat()
+    inserted = 0
+    for (portal_id, campaign_id, video_id, _keyword_json), (keywords, ids) in grouped.items():
+        inserted += record_processed_comment_ids(
+            conn, portal_id, campaign_id, video_id, keywords, ids, now_utc=now
+        )
+    return inserted
+
+
 def migrate(db_path: Path, apply: bool = False) -> int:
     if not db_path.is_file():
         raise FileNotFoundError(f"SQLite database not found: {db_path}")
@@ -105,9 +185,9 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         if integrity != "ok":
             raise RuntimeError(f"SQLite integrity_check failed: {integrity}")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (1, VERSION):
+        if version not in (1, 2, VERSION):
             raise RuntimeError(
-                f"Unsupported SQLite user_version={version}; expected 1 or {VERSION}. "
+                f"Unsupported SQLite user_version={version}; expected 1, 2, or {VERSION}. "
                 "Refusing to guess or downgrade the schema."
             )
         campaign_columns = {
@@ -179,8 +259,33 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         print("content_sync_state_v2: " + ("already exists" if content_state_exists else "will be created"))
         if missing_content_state_columns:
             print("content_sync_state_v2 schema missing: " + ", ".join(missing_content_state_columns))
+        ignore_scopes_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_scopes'"
+        ).fetchone() is not None
+        ignore_ids_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
+        ).fetchone() is not None
+        ignore_scope_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_scopes)")}
+            if ignore_scopes_exists else set()
+        )
+        ignore_id_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_comment_ids)")}
+            if ignore_ids_exists else set()
+        )
+        missing_ignore_scope = sorted(
+            {"portal_id", "campaign_id", "video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns
+        ) if ignore_scopes_exists else []
+        missing_ignore_ids = sorted(
+            {"portal_id", "campaign_id", "video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns
+        ) if ignore_ids_exists else []
+        print("Ignore List tables: " + ("already exist" if ignore_scopes_exists and ignore_ids_exists else "will be created"))
+        if missing_ignore_scope:
+            print("ignore_list_scopes schema missing: " + ", ".join(missing_ignore_scope))
+        if missing_ignore_ids:
+            print("ignore_list_comment_ids schema missing: " + ", ".join(missing_ignore_ids))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns:
+        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns and ignore_scopes_exists and ignore_ids_exists and not missing_ignore_scope and not missing_ignore_ids:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
@@ -197,6 +302,22 @@ def migrate(db_path: Path, apply: bool = False) -> int:
                 conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
             conn.execute(CREATE_CONTENT_STATE_SQL)
             conn.execute(CREATE_LEADS_SQL)
+            for statement in CREATE_IGNORE_LIST_SQL.split(';'):
+                if statement.strip():
+                    conn.execute(statement)
+            backfilled_ignore_ids = _backfill_ignore_list(conn)
+            if backfilled_ignore_ids:
+                print(f"Ignore List IDs backfilled from existing comment_leads: {backfilled_ignore_ids}")
+            ignore_scope_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_scopes)")
+            }
+            ignore_id_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_comment_ids)")
+            }
+            if {"portal_id", "campaign_id", "video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns:
+                raise RuntimeError("ignore_list_scopes schema is incomplete")
+            if {"portal_id", "campaign_id", "video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns:
+                raise RuntimeError("ignore_list_comment_ids schema is incomplete")
             content_state_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
             }

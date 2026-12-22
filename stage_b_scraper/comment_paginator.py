@@ -145,20 +145,66 @@ class CommentPaginator:
         on_comment: Optional[Callable[[Any], Any]] = None,
         on_batch: Optional[Callable[[dict], Any]] = None,
         on_malformed_comment: Optional[Callable[[Any, str], Any]] = None,
+        resume_state: Optional[dict] = None,
     ) -> PaginatorResult:
         if isinstance(initial_cursor, bool) or not isinstance(initial_cursor, int) or not 0 <= initial_cursor <= MAX_CURSOR_VALUE:
             raise ValueError("initial_cursor must be a non-negative 64-bit integer")
 
         self.metadata = self._new_metadata(initial_cursor)
         self.cursor_checker.reset(initial_cursor)
+        if resume_state is not None:
+            if not isinstance(resume_state, dict):
+                raise ValueError("resume_state must be an object")
+            if resume_state.get("video_id") != self.video_id:
+                raise ValueError("Checkpoint video_id does not match paginator")
+            cursor_history = resume_state.get("cursor_history", [initial_cursor])
+            if (
+                not isinstance(cursor_history, list)
+                or not cursor_history
+                or any(isinstance(value, bool) or not isinstance(value, int) or value < 0
+                       for value in cursor_history)
+                or cursor_history[-1] != initial_cursor
+                or len(set(cursor_history)) != len(cursor_history)
+            ):
+                raise ValueError("Checkpoint cursor history is invalid")
+            self.cursor_checker.seen_cursors = list(cursor_history)
+            self.cursor_checker.previous_cursor = initial_cursor
+            self.metadata = dataclasses.replace(
+                self.metadata,
+                batch_number=int(resume_state.get("batch_number", 0)),
+                records_received=int(resume_state.get("records_received", 0)),
+                records_returned=int(resume_state.get("records_returned", 0)),
+                valid_comments_extracted=int(resume_state.get("valid_comments_extracted", 0)),
+                duplicate_comments=int(resume_state.get("duplicate_comments", 0)),
+                missing_comment_ids=int(resume_state.get("missing_comment_ids", 0)),
+                malformed_rejected=int(resume_state.get("malformed_rejected", 0)),
+            )
         started = time.monotonic()
         last_progress = started
         cursor = initial_cursor
-        consecutive_empty = 0
-        consecutive_no_new = 0
+        consecutive_empty = (
+            int(resume_state.get("consecutive_empty_batches", 0))
+            if resume_state is not None else 0
+        )
+        consecutive_no_new = (
+            int(resume_state.get("pages_without_new_comments", 0))
+            if resume_state is not None else 0
+        )
         terminal_page_fingerprint = None
         terminal_confirmation_count = 0
         malformed_records: List[Any] = []
+        # Keep the highest total observed for the entire run. TikTok's
+        # reported total can temporarily regress on later pages; a lower
+        # value must not make an earlier, higher total disappear.
+        reported_total_high_water: Optional[int] = (
+            resume_state.get("reported_total_high_water")
+            if resume_state is not None else None
+        )
+        if (reported_total_high_water is not None and
+                (isinstance(reported_total_high_water, bool)
+                 or not isinstance(reported_total_high_water, int)
+                 or reported_total_high_water < 0)):
+            raise ValueError("Checkpoint reported_total_high_water is invalid")
 
         def remember_malformed(record: Any) -> None:
             # Every malformed record is persisted by the quarantine callback;
@@ -240,15 +286,27 @@ class CommentPaginator:
                         (isinstance(reported_total, bool) or not isinstance(reported_total, int)
                          or reported_total < 0)):
                     reported_total = None
+                if reported_total is not None:
+                    reported_total_high_water = (
+                        reported_total if reported_total_high_water is None
+                        else max(reported_total_high_water, reported_total)
+                    )
                 if (isinstance(page_size, bool) or not isinstance(page_size, int)
                         or page_size < 1 or page_size > 100):
                     page_size = 50
                 # TikTok can report has_more=False before the end of the
                 # offset-based list. Continue past that provisional signal
-                # when this page contains records or the API's total says
-                # there are still positions beyond the requested cursor.
+                # when this page contains records or the highest total seen
+                # anywhere in this run is still beyond the requested cursor.
+                # Do not let a later, lower reported_total cause early completion.
                 continue_pagination = has_more or bool(comments) or (
-                    reported_total is not None and reported_total > cursor
+                    reported_total_high_water is not None
+                    and reported_total_high_water > cursor
+                )
+                logger.info(
+                    "Top-level total evidence: video_id=%s cursor=%s "
+                    "page_reported_total=%s reported_total_high_water=%s",
+                    self.video_id, cursor, reported_total, reported_total_high_water,
                 )
                 if self.raw_collection:
                     # Raw mode fingerprints every item, including malformed/non-object
@@ -497,6 +555,21 @@ class CommentPaginator:
                     "malformed_rejected": malformed_count,
                     "malformed_comments": list(malformed_records),
                     "metadata": self.metadata,
+                    "resume_state": {
+                        "video_id": self.video_id,
+                        "cursor": checkpoint_cursor,
+                        "cursor_history": list(self.cursor_checker.seen_cursors),
+                        "batch_number": self.metadata.batch_number,
+                        "records_received": self.metadata.records_received,
+                        "records_returned": self.metadata.records_returned,
+                        "valid_comments_extracted": self.metadata.valid_comments_extracted,
+                        "duplicate_comments": self.metadata.duplicate_comments,
+                        "missing_comment_ids": self.metadata.missing_comment_ids,
+                        "malformed_rejected": self.metadata.malformed_rejected,
+                        "consecutive_empty_batches": consecutive_empty,
+                        "pages_without_new_comments": consecutive_no_new,
+                        "reported_total_high_water": reported_total_high_water,
+                    },
                 }
                 if on_batch is not None:
                     try:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import importlib.util
+import hashlib
 import json
 import math
 import os
@@ -21,6 +22,13 @@ from urllib.parse import unquote, urlparse
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import load_processed_comment_ids
+from incremental_pagination_diagnostics import evaluate_incremental_pagination_order
+from keyword_matching import matching_keywords, parse_keywords
+
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
@@ -32,7 +40,7 @@ RAW_COLLECTION_HEADROOM = 1.15
 
 
 def raw_collection_comment_limit(public_count: int) -> int:
-    """Match the tested weekend collector's per-campaign safety limit."""
+    """Bound collection by public count with configured headroom."""
     count = int(public_count or 0)
     if count < 0:
         raise ValueError("public_count cannot be negative")
@@ -45,7 +53,7 @@ def raw_collection_comment_limit(public_count: int) -> int:
 
 def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
                               public_count: int) -> tuple[dict, int]:
-    """Invoke the production scraper with the tested weekend collection settings."""
+    """Invoke production Stage B in raw collection mode with replies enabled."""
     comment_limit = raw_collection_comment_limit(public_count)
     engine.MAX_COMMENTS = comment_limit
     previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
@@ -111,6 +119,9 @@ def load_engine(data_dir: str | None = None):
         os.environ["OUTPUT_DIR"] = str(data_root / "results")
         os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
         os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
+    else:
+        # Keep resumable raw-collection checkpoints separate from legacy caches.
+        os.environ["CACHE_DIR"] = str(STAGE_B_DIR / "cache_raw_collection")
     if not ENGINE_FILE.is_file():
         raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
     sys.path.insert(0, str(STAGE_B_DIR))
@@ -120,6 +131,7 @@ def load_engine(data_dir: str | None = None):
         raise RuntimeError("Could not load the existing Stage B scraper module")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.RAW_CACHE_BASE_DIR = module.CACHE_DIR
     return module
 
 
@@ -127,10 +139,11 @@ def require_schema(conn: sqlite3.Connection) -> None:
     """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
-        "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
+        "campaign_id", "portal_id", "name", "url", "keywords", "expire_date", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
+        "stage_c_status", "stage_c_error",
     }
     missing = sorted(required - existing)
     if missing:
@@ -139,11 +152,64 @@ def require_schema(conn: sqlite3.Connection) -> None:
             + ", ".join(missing)
             + ". Run stage_a_comment_count/migrate_sqlite.py --db <database> --apply first."
         )
+    required_ignore_tables = {"ignore_list_scopes", "ignore_list_comment_ids"}
+    existing_tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    missing_ignore_tables = sorted(required_ignore_tables - existing_tables)
+    if missing_ignore_tables:
+        raise RuntimeError(
+            "SQLite Ignore List schema is missing: " + ", ".join(missing_ignore_tables)
+            + ". Apply stage_a_comment_count/migrate_sqlite.py --apply (schema v3)."
+        )
+
+
+def filter_new_matching_comments(
+    comments: list[dict], keywords: list[str], ignored_ids: set[str]
+) -> tuple[list[dict], dict[str, int]]:
+    """Keep keyword matches not already processed; preserve duplicates in this run."""
+    if not keywords:
+        raise ValueError("Campaign has no valid configured keywords")
+    retained: list[dict] = []
+    matched_count = 0
+    ignored_count = 0
+    unmatched_count = 0
+    missing_id_count = 0
+    for index, comment in enumerate(comments):
+        if not isinstance(comment, dict):
+            raise ValueError(f"Scraper returned a non-object comment at index {index}")
+        text = comment.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Scraper returned a comment with invalid text at index {index}")
+        if not matching_keywords(text, keywords):
+            unmatched_count += 1
+            continue
+        matched_count += 1
+        raw_id = comment.get("comment_id")
+        comment_id = str(raw_id).strip() if raw_id is not None else ""
+        if not comment_id:
+            missing_id_count += 1
+        elif comment_id in ignored_ids:
+            ignored_count += 1
+            continue
+        # Do not add IDs to a per-run set: duplicate records within this
+        # collection intentionally retain the experimental behaviour.
+        retained.append(comment)
+    return retained, {
+        "comments_received": len(comments),
+        "keyword_matches": matched_count,
+        "already_processed_excluded": ignored_count,
+        "keyword_unmatched_excluded": unmatched_count,
+        "matching_comments_missing_id": missing_id_count,
+        "new_matching_records_retained": len(retained),
+    }
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     base_sql = """
-        SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
+        SELECT campaign_id, portal_id, name, url, keywords, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
@@ -175,7 +241,11 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
                scraped_comment_count =
                    CASE WHEN ? IS NULL THEN scraped_comment_count ELSE ? END,
                scrape_output_file =
-                   CASE WHEN ? IS NULL THEN scrape_output_file ELSE ? END
+                   CASE WHEN ? IS NULL THEN scrape_output_file ELSE ? END,
+               stage_c_status =
+                   CASE WHEN ? IS NULL THEN stage_c_status ELSE 'pending' END,
+               stage_c_error =
+                   CASE WHEN ? IS NULL THEN stage_c_error ELSE NULL END
          WHERE campaign_id = ?
         """,
         (
@@ -183,10 +253,54 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
             last_scraped_count, last_scraped_count,
             scraped_comment_count, scraped_comment_count,
             output_file, output_file,
+            output_file, output_file,
             campaign_id,
         ),
     )
     conn.commit()
+
+
+def persist_incremental_pagination_report(
+    campaign,
+    video_id: str,
+    run_id: str,
+    target_public_count: int,
+    diagnostic: dict,
+) -> str:
+    """Persist aggregate ordering evidence only; never store comment content or IDs."""
+    report_dir = STAGE_B_DIR / "incremental_pagination_reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    filename = (
+        f"{safe_path_component(campaign['portal_id'], 'portal_id')}_"
+        f"{safe_path_component(campaign['campaign_id'], 'campaign_id')}_"
+        f"{safe_path_component(run_id, 'run_id')}.json"
+    )
+    destination = report_dir / filename
+    payload = {
+        "created_at_utc": now_utc(),
+        "run_id": run_id,
+        "portal_id": str(campaign["portal_id"]),
+        "campaign_id": str(campaign["campaign_id"]),
+        "video_id": str(video_id),
+        "target_public_count": int(target_public_count),
+        "diagnostic": diagnostic,
+    }
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{filename}.", suffix=".tmp", dir=str(report_dir)
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, destination)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    return str(destination)
 
 
 def persist_campaign_json(source_payload: dict | str | Path, campaign, video_id: str,
@@ -370,9 +484,12 @@ def run(args) -> int:
         queue = load_queue(conn, args.limit, args.force_campaign_id)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
 
+        failures = 0
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
+                if not parse_keywords(campaign["keywords"]):
+                    raise ValueError("Campaign has no valid configured keywords")
                 output_path = campaign_output_path(campaign)
                 if not args.dry_run and not output_path.exists():
                     raise FileNotFoundError(f"Stage A campaign placeholder is missing: {output_path}")
@@ -402,7 +519,6 @@ def run(args) -> int:
             return 0
 
         engine = load_engine(args.data_dir)
-        failures = 0
         stage_c_failures = 0
 
         for index, campaign in enumerate(queue, 1):
@@ -413,6 +529,25 @@ def run(args) -> int:
                 continue
 
             target_count = int(campaign["total_comments_count"] or 0)
+            keywords = parse_keywords(campaign["keywords"])
+            ignored_ids = load_processed_comment_ids(
+                conn, campaign["portal_id"], campaign["campaign_id"], video_id, keywords
+            )
+            scope_payload = json.dumps(
+                {
+                    "portal_id": str(campaign["portal_id"]),
+                    "campaign_id": str(campaign["campaign_id"]),
+                    "video_id": video_id,
+                    "keywords": keywords,
+                    "target_public_count": target_count,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            scope_key = hashlib.sha256(scope_payload.encode("utf-8")).hexdigest()[:24]
+            engine.CACHE_DIR = engine.RAW_CACHE_BASE_DIR / f"scope_{scope_key}"
+            engine.CACHE_DIR.mkdir(parents=True, exist_ok=True)
             update_campaign(conn, campaign["campaign_id"], "processing")
             run_id = "campaign_" + uuid.uuid4().hex
             print(
@@ -438,6 +573,22 @@ def run(args) -> int:
                 reply_errors = int(video_result.get("reply_parent_errors") or 0)
                 if reply_errors:
                     raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
+                if video_result.get("reply_malformed_records"):
+                    raise RuntimeError(
+                        f"Reply collection quarantined {video_result['reply_malformed_records']} malformed record(s)"
+                    )
+                if video_result.get("reply_queue_limit_reached"):
+                    raise RuntimeError("Reply-parent queue limit reached; campaign collection is incomplete")
+                pagination_metrics = video_result.get("pagination_metrics") or {}
+                malformed_count = int(
+                    pagination_metrics.get("malformed_rejected")
+                    or video_result.get("malformed_comments_count")
+                    or 0
+                )
+                if malformed_count:
+                    raise RuntimeError(
+                        f"Collection quarantined/rejected {malformed_count} malformed top-level record(s)"
+                    )
                 if video_result.get("status") != "completed" or result.get("interrupted"):
                     detail = (
                         video_result.get("stop_reason")
@@ -447,11 +598,35 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
+                raw_comments = video_result.get("comments") or []
+                incremental_diagnostic = evaluate_incremental_pagination_order(
+                    raw_comments,
+                    int(video_result.get("top_level_records_retained") or 0),
+                    keywords,
+                    ignored_ids,
+                )
+                incremental_report = persist_incremental_pagination_report(
+                    campaign, video_id, run_id, target_count, incremental_diagnostic
+                )
+                print(
+                    "Incremental pagination evidence: "
+                    f"observed_order={incremental_diagnostic['overall_observed_order']} "
+                    f"top_level={incremental_diagnostic['top_level']['status']} "
+                    f"reply_parents={incremental_diagnostic['reply_parent_groups']} "
+                    f"unsafe_reply_parents={incremental_diagnostic['reply_parents_with_new_matches_after_known']} "
+                    f"reply_parents_without_boundary={incremental_diagnostic['reply_parents_without_known_boundary']} "
+                    f"early_stop_enabled=False report={incremental_report}"
+                )
+                filtered_comments, filter_stats = filter_new_matching_comments(
+                    raw_comments, keywords, ignored_ids
+                )
+                filtered_result = dict(video_result)
+                filtered_result["comments"] = filtered_comments
+
                 outputs = result.get("outputs") or {}
                 output_file, actual_comment_count = persist_campaign_json(
-                    video_result, campaign, video_id, target_count
+                    filtered_result, campaign, video_id, target_count
                 )
-
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
                     (campaign["campaign_id"],),
@@ -468,12 +643,20 @@ def run(args) -> int:
                 update_campaign(
                     conn, campaign["campaign_id"], final_status, error_message,
                     last_scraped_count=target_count,
-                    scraped_comment_count=actual_comment_count,
+                    scraped_comment_count=raw_retained,
                     output_file=output_file,
                 )
+                # Remove the checkpoint only after both JSON and campaign status are durable.
+                engine.clear_raw_collection_checkpoint(video_id)
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={final_status} raw_records_retained={actual_comment_count} "
+                    f"status={final_status} raw_records_collected={raw_retained} "
+                    f"new_matching_records={actual_comment_count} "
+                    f"already_processed_excluded={filter_stats['already_processed_excluded']} "
+                    f"keyword_unmatched_excluded={filter_stats['keyword_unmatched_excluded']} "
+                    f"matching_records_missing_id={filter_stats['matching_comments_missing_id']} "
+                    f"scraper_records_missing_id={video_result.get('invalid_missing_ids', 0)} "
+                    f"reply_count_mismatches={video_result.get('reply_count_mismatches', 0)} "
                     f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
                     f"collection_mode=raw_no_dedupe output={output_file} "
                     f"run_summary={outputs.get('summary_path')}"
