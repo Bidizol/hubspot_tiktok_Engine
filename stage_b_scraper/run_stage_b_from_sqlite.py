@@ -591,6 +591,8 @@ def run(args) -> int:
                     f"already_processed_excluded={filter_stats['already_processed_excluded']} "
                     f"keyword_unmatched_excluded={filter_stats['keyword_unmatched_excluded']} "
                     f"matching_records_missing_id={filter_stats['matching_comments_missing_id']} "
+                    f"scraper_records_missing_id={video_result.get('invalid_missing_ids', 0)} "
+                    f"reply_count_mismatches={video_result.get('reply_count_mismatches', 0)} "
                     f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
                     f"collection_mode=raw_no_dedupe output={output_file} "
                     f"run_summary={outputs.get('summary_path')}"
