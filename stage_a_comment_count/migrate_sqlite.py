@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Central, additive SQLite migration runner.
 
-Version 1 is the existing campaign metadata baseline. Version 2 adds the
-Stage A tracking and engagement fields, Stage B output fields, and Stage C
-local lead-processing schema. Runtime stages must never execute DDL or change
-PRAGMA user_version.
+Version 1 is the campaign metadata baseline. Version 2 adds Stage A tracking,
+Stage B output fields, and Stage C lead processing. Version 3 adds the
+video/keyword-scoped Ignore List. Runtime stages never execute DDL.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = 2
+VERSION = 3
 
 CAMPAIGN_COLUMNS = {
     "previous_total_comments_count": "INTEGER",
@@ -77,6 +76,27 @@ CREATE TABLE IF NOT EXISTS comment_leads (
     UNIQUE (campaign_id, external_id)
 )
 """
+CREATE_IGNORE_LIST_SQL = """
+CREATE TABLE IF NOT EXISTS ignore_list_scopes (
+    video_id TEXT NOT NULL,
+    keyword_json TEXT NOT NULL,
+    updated_at_utc TEXT,
+    PRIMARY KEY (video_id, keyword_json)
+);
+CREATE TABLE IF NOT EXISTS ignore_list_comment_ids (
+    video_id TEXT NOT NULL,
+    keyword_json TEXT NOT NULL,
+    comment_id TEXT NOT NULL CHECK (length(comment_id) > 0),
+    first_seen_at_utc TEXT NOT NULL,
+    PRIMARY KEY (video_id, keyword_json, comment_id),
+    FOREIGN KEY (video_id, keyword_json)
+        REFERENCES ignore_list_scopes(video_id, keyword_json)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ignore_list_video_scope
+    ON ignore_list_comment_ids(video_id, keyword_json);
+"""
+
 INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS idx_local_comment_leads_sync ON comment_leads(sync_status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_local_comment_leads_deal ON comment_leads(deal_status, next_retry_at)",
@@ -105,7 +125,7 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         if integrity != "ok":
             raise RuntimeError(f"SQLite integrity_check failed: {integrity}")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (1, VERSION):
+        if version not in (1, 2, VERSION):
             raise RuntimeError(
                 f"Unsupported SQLite user_version={version}; expected 1 or {VERSION}. "
                 "Refusing to guess or downgrade the schema."
@@ -179,8 +199,15 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         print("content_sync_state_v2: " + ("already exists" if content_state_exists else "will be created"))
         if missing_content_state_columns:
             print("content_sync_state_v2 schema missing: " + ", ".join(missing_content_state_columns))
+        ignore_scopes_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_scopes'"
+        ).fetchone() is not None
+        ignore_ids_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
+        ).fetchone() is not None
+        print("Ignore List tables: " + ("already exist" if ignore_scopes_exists and ignore_ids_exists else "will be created"))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns:
+        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns and ignore_scopes_exists and ignore_ids_exists:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
@@ -197,6 +224,7 @@ def migrate(db_path: Path, apply: bool = False) -> int:
                 conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
             conn.execute(CREATE_CONTENT_STATE_SQL)
             conn.execute(CREATE_LEADS_SQL)
+            conn.executescript(CREATE_IGNORE_LIST_SQL)
             content_state_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
             }
