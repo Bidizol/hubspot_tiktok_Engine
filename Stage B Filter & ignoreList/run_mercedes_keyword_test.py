@@ -279,6 +279,21 @@ def collect_parent_replies(
         }
 
 
+def collection_is_complete(
+    pagination_outcome: PaginatorOutcome,
+    reply_errors: list[dict],
+    malformed_rejected: int,
+    malformed_quarantined: int,
+) -> bool:
+    """A completed scan must also have clean, successfully quarantined input."""
+    return (
+        pagination_outcome == PaginatorOutcome.COMPLETE
+        and not reply_errors
+        and malformed_rejected == 0
+        and malformed_quarantined == malformed_rejected
+    )
+
+
 def main() -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -299,7 +314,7 @@ def main() -> int:
             "record": safe_source_payload(record),
         }
         with quarantine_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\\n")
+            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
             handle.flush()
         malformed_quarantined += 1
 
@@ -493,7 +508,9 @@ def main() -> int:
         malformed_rejected == 0 and malformed_quarantined == malformed_rejected
     )
     reply_collection_complete = pagination_complete and not reply_errors
-    collection_complete = reply_collection_complete and top_level_integrity_complete
+    collection_complete = collection_is_complete(
+        result.outcome, reply_errors, malformed_rejected, malformed_quarantined
+    )
 
     payload = {
         "test": "standalone_campaign_keyword_filter_with_replies",
