@@ -16,6 +16,7 @@ __pycache__/
 Content/
 data/
 cache/
+cache_raw_collection/
 logs/
 backups/
 *.db
