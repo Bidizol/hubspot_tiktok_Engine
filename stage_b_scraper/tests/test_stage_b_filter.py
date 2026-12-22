@@ -4,6 +4,7 @@ import sqlite3
 import unittest
 
 from ignore_list_store import load_processed_comment_ids, record_processed_comment_ids
+from keyword_matching import matching_keywords
 from stage_b_scraper.run_stage_b_from_sqlite import filter_new_matching_comments
 
 
@@ -105,6 +106,28 @@ class ProductionStageBFilterTests(unittest.TestCase):
     def test_empty_keywords_are_rejected(self):
         with self.assertRaises(ValueError):
             filter_new_matching_comments([], [], set())
+
+    def test_matching_uses_normalized_literal_substrings(self):
+        cases = [
+            ("price", "surprisingpricepoint", ["price"]),
+            ("how much", "HOW   MUCH does it cost?", ["how much"]),
+            ("price?", "What is the price?", ["price?"]),
+            ("😂", "This is funny 😂😂", ["😂"]),
+            ("price", "ＰＲＩＣＥ please", ["price"]),
+        ]
+        for keyword, comment, expected in cases:
+            with self.subTest(keyword=keyword, comment=comment):
+                self.assertEqual(matching_keywords(comment, [keyword]), expected)
+
+    def test_matching_preserves_configured_keyword_text(self):
+        self.assertEqual(
+            matching_keywords("I LOVE this", ["i love"]),
+            ["i love"],
+        )
+
+    def test_matching_does_not_treat_keyword_as_regex(self):
+        self.assertEqual(matching_keywords("price please", ["pr.ce"]), [])
+        self.assertEqual(matching_keywords("pr.ce please", ["pr.ce"]), ["pr.ce"])
 
 
 if __name__ == "__main__":
