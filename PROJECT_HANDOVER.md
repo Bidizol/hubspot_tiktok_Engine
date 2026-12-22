@@ -26,7 +26,7 @@ The following must never be committed or removed during code deployment:
 - SQLite database files and journal files.
 - `Content/` campaign JSON.
 - Logs, lock files, caches, generated scraper output, and backups.
-- Temporary raw collection checkpoints under `stage_b_scraper/cache_raw_collection/`; these are scoped to campaign/video/keyword/public-count and removed after the filtered campaign JSON is durable. Interrupted reply collection replays replies from the last durable top-level checkpoint.
+- Temporary raw collection checkpoints under `stage_b_scraper/cache_raw_collection/`; these are scoped to campaign/video/keyword/public-count and removed after the filtered campaign JSON and campaign status are committed. Interrupted reply collection replays replies from the last durable top-level checkpoint.
 
 `.gitignore` excludes these runtime paths. GitHub `main` is the application-code source of truth; Pi SQLite, Content, and environment configuration remain local.
 
