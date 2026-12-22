@@ -10,7 +10,7 @@ For each campaign, production Stage B:
 
 1. Collects top-level comments and replies using raw/no-same-run-deduplication mode.
 2. Applies the shared whole-word/phrase keyword matcher used by Stage C.
-3. Excludes IDs already recorded in the SQLite Ignore List for the exact video/keyword scope.
+3. Excludes IDs already recorded in the SQLite Ignore List for the exact portal/campaign/video/keyword scope.
 4. Preserves duplicate matching records received within the same run.
 5. Writes only new matching records to `Content/<portal_id>/<CampaignName>.json`.
 
@@ -29,7 +29,7 @@ python3 stage_a_comment_count/migrate_sqlite.py --db stage_a_comment_count/tikto
 
 The first command is plan-only. Back up and review the database before applying the migration. The v3 migration seeds the Ignore List from existing `comment_leads.tiktok_comment_id` values, grouped by their campaign video and current keyword scope; it copies IDs only, never comment text. Runtime stages do not perform schema DDL.
 
-Raw collection checkpoints are isolated under `stage_b_scraper/cache_raw_collection/`, scoped by campaign, video, keyword list and public-count target. Top-level pages are checkpointed atomically and can resume after interruption. Reply results are committed to the checkpoint only after all reply parents complete; if reply collection fails or is interrupted, Stage B replays the reply stage from the durable top-level checkpoint. After the filtered campaign JSON is written, the temporary raw checkpoint is removed. It is not a permanent comment archive. If malformed records are quarantined, the run remains incomplete and its checkpoint is retained; inspect the quarantine first, stop the runner, then deliberately clear only that campaign/video scope's raw checkpoint before a fresh collection. Never clear the Ignore List or campaign database to recover a scraper checkpoint.
+Raw collection checkpoints are isolated under `stage_b_scraper/cache_raw_collection/`, scoped by portal, campaign, video, keyword list and public-count target. Top-level pages are checkpointed atomically and can resume after interruption. Reply results are committed to the checkpoint only after all reply parents complete; if reply collection fails or is interrupted, Stage B replays the reply stage from the durable top-level checkpoint. After the filtered campaign JSON is written, the temporary raw checkpoint is removed. It is not a permanent comment archive. If malformed records are quarantined, the run remains incomplete and its checkpoint is retained; inspect the quarantine first, stop the runner, then deliberately clear only that campaign/video scope's raw checkpoint before a fresh collection. Never clear the Ignore List or campaign database to recover a scraper checkpoint.
 
 Keyword filtering and Ignore List exclusion occur after TikTok collection. They reduce retained JSON and repeated Stage C work, but do not reduce TikTok API page requests. Safe incremental early stopping is a separate follow-up and must not be enabled until pagination order has been verified.
 
