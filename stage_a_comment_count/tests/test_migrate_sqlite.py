@@ -106,6 +106,42 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_v2_migration_backfills_existing_lead_comment_ids(self):
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                """
+                INSERT INTO comment_leads (
+                    campaign_id, external_id, tiktok_comment_id, portal_id,
+                    comment_text, matched_keyword, created_at, updated_at
+                ) VALUES ('campaign-1', 'external-1', 'existing-comment-1',
+                          'portal-1', 'What is the price?', 'price', 'now', 'now')
+                """
+            )
+            conn.execute("DROP TABLE ignore_list_comment_ids")
+            conn.execute("DROP TABLE ignore_list_scopes")
+            conn.execute("PRAGMA user_version = 2")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(migrate(self.db, apply=True), 0)
+        conn = sqlite3.connect(self.db)
+        try:
+            row = conn.execute(
+                """
+                SELECT video_id, keyword_json, comment_id
+                  FROM ignore_list_comment_ids
+                """
+            ).fetchone()
+            self.assertEqual(
+                row,
+                ("1", '["price"]', "existing-comment-1"),
+            )
+        finally:
+            conn.close()
+
     def test_second_apply_is_idempotent(self):
         self.assertEqual(migrate(self.db, apply=True), 0)
         self.assertEqual(migrate(self.db, apply=True), 0)
