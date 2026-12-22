@@ -291,7 +291,7 @@ def append_quarantine_record(
         "record": safe_source_payload(record),
     }
     with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\\n")
+        handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
         handle.flush()
 
 
