@@ -488,7 +488,8 @@ def load_cache_safe(cache_dir: Path, worker_id: int, video_id: str):
 def save_and_load_cache_safe(cache_dir: Path, worker_id: int, video_id: str, comments: list,
                              seen_cids: set, batch_number: int, cursor: int,
                              is_final: bool = False, completion_state: Optional[str] = None,
-                             stop_reason: Optional[str] = None, run_id: Optional[str] = None):
+                             stop_reason: Optional[str] = None, run_id: Optional[str] = None,
+                             resume_state: Optional[dict] = None):
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     path = _canonical_path(cache_dir, video_id)
@@ -530,7 +531,7 @@ def save_and_load_cache_safe(cache_dir: Path, worker_id: int, video_id: str, com
                         return None, "Refusing checkpoint regression: collected comment count decreased"
             new_data = _build_cache_data(worker_id, str(video_id), comments, seen_cids,
                                          batch_number, cursor, is_final, completion_state,
-                                         stop_reason, run_id)
+                                         stop_reason, run_id, resume_state)
             if existing is not None:
                 try:
                     _preserve_previous(source_path)
