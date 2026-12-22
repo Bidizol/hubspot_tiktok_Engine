@@ -67,9 +67,15 @@ def test_has_more_false_with_records_continues_until_empty_terminal_page():
             "reported_total": 21,
         },
         {
+            "comments": [{"cid": "reply-2", "text": "William second reply"}],
+            "has_more": False,
+            "next_cursor": 40,
+            "reported_total": 21,
+        },
+        {
             "comments": [],
             "has_more": False,
-            "next_cursor": 20,
+            "next_cursor": 40,
             "reported_total": 21,
         },
     ])
@@ -78,12 +84,12 @@ def test_has_more_false_with_records_continues_until_empty_terminal_page():
 
     assert result["outcome"] == "COMPLETE"
     assert result["error"] is None
-    assert result["pages_requested"] == 2
-    assert result["records_received"] == 1
+    assert result["pages_requested"] == 3
+    assert result["records_received"] == 2
     assert result["reported_total"] == 21
-    assert result["final_cursor"] == 20
-    assert [match["comment_id"] for match in result["matches"]] == ["reply-1"]
-    assert adapter.cursors == [0, 20]
+    assert result["final_cursor"] == 40
+    assert [match["comment_id"] for match in result["matches"]] == ["reply-1", "reply-2"]
+    assert adapter.cursors == [0, 20, 40]
 
 
 def test_has_more_false_empty_page_continues_when_reported_total_is_ahead():
