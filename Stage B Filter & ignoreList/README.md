@@ -69,6 +69,22 @@ responses reproduce a total that drops from 120 to 100 while the cursor is 100;
 the test verifies that the paginator continues rather than marking the scan
 complete at that point.
 
+## Reply API application-level retries
+
+The reply endpoint now retries TikTok application-level failures (a successful
+HTTP response whose JSON `status_code` is non-zero). Retries use the adapter's
+configured bounded attempt count (default: six), exponential backoff with
+jitter, and the shared per-video retry budget when one is supplied. If the
+attempt limit or shared retry budget is exhausted, the reply page returns an
+explicit retry-exhausted error; the parent reply collection fails and the
+campaign cannot be marked complete.
+
+Transport-level retries for retryable HTTP/network failures remain handled by
+the HTTP transport. Invalid response schemas are not retried as transient
+application errors. Regression coverage is in
+`tests/test_reply_api_retry.py`; tests use a fake transport and do not contact
+TikTok.
+
 ## Malformed-record quarantine and completion gate
 
 Top-level records that are not objects, do not match the recognized TikTok
