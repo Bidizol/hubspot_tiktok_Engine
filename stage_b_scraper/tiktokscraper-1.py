@@ -1366,6 +1366,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
     last_checkpoint_cursor = cursor
 
     last_checkpoint_batch = base_batch_number
+    last_checkpoint_comment_count = len(all_comments)
     last_resume_state = cached.get("resume_state") if cached else None
 
     cache_errors = []
@@ -1543,7 +1544,14 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
     def persist_batch(batch_info):
 
-        nonlocal last_checkpoint_cursor, last_checkpoint_batch, last_resume_state
+        nonlocal last_checkpoint_cursor, last_checkpoint_batch
+        nonlocal last_checkpoint_comment_count, last_resume_state
+
+        if batch_info.get("page_truncated"):
+            # A partial page is not a durable cursor boundary. Discard its
+            # in-memory records and resume from the previous complete page.
+            del all_comments[last_checkpoint_comment_count:]
+            return
 
         candidate_cursor = batch_info["checkpoint_cursor"]
 
@@ -1602,6 +1610,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         last_checkpoint_cursor = candidate_cursor
 
         last_checkpoint_batch = candidate_batch
+        last_checkpoint_comment_count = len(all_comments)
         last_resume_state = batch_info.get("resume_state")
 
 
