@@ -486,7 +486,9 @@ def run(args) -> int:
 
             target_count = int(campaign["total_comments_count"] or 0)
             keywords = parse_keywords(campaign["keywords"])
-            ignored_ids = load_processed_comment_ids(conn, video_id, keywords)
+            ignored_ids = load_processed_comment_ids(
+                conn, campaign["portal_id"], campaign["campaign_id"], video_id, keywords
+            )
             scope_payload = json.dumps(
                 {
                     "campaign_id": str(campaign["campaign_id"]),
