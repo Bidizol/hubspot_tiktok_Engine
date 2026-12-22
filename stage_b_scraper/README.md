@@ -27,7 +27,7 @@ python3 stage_a_comment_count/migrate_sqlite.py --db stage_a_comment_count/tikto
 python3 stage_a_comment_count/migrate_sqlite.py --db stage_a_comment_count/tiktok_metrics.db --apply
 ```
 
-The first command is plan-only. Back up and review the database before applying the migration. Runtime stages do not perform schema DDL.
+The first command is plan-only. Back up and review the database before applying the migration. The v3 migration seeds the Ignore List from existing `comment_leads.tiktok_comment_id` values, grouped by their campaign video and current keyword scope; it copies IDs only, never comment text. Runtime stages do not perform schema DDL.
 
 Raw collection checkpoints are isolated under `stage_b_scraper/cache_raw_collection/`, scoped by campaign, video, keyword list and public-count target. Top-level pages are checkpointed atomically and can resume after interruption. Reply results are committed to the checkpoint only after all reply parents complete; if reply collection fails or is interrupted, Stage B replays the reply stage from the durable top-level checkpoint. After the filtered campaign JSON is written, the temporary raw checkpoint is removed. It is not a permanent comment archive.
 
