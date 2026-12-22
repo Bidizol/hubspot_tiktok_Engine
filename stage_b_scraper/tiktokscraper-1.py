@@ -62,6 +62,7 @@ from errors.model import ScraperError, ErrorSeverity, ErrorOutcome
 
 
 
+from reply_paginator import collect_reply_pages
 from comment_paginator import (
 
     CommentPaginator,
@@ -1749,172 +1750,51 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
             parent_id = parent_job["parent_comment_id"]
             expected_reply_count = parent_job["expected_reply_count"]
-            reply_cursor = 0
-            seen_cursors = {0}
-            parent_records_received = 0
-            parent_failed = False
-            max_reported_total = None
+            reply_result = collect_reply_pages(
+                adapter=platform_adapter,
+                token_provider=token_manager.get_token,
+                parent_comment_id=parent_id,
+                deadline_check=recovery_budget.check_deadline,
+                on_malformed=quarantine_malformed,
+                max_pages=500,
+            )
+            reply_pages += int(reply_result["pages_requested"])
+            reply_malformed_records += int(reply_result["malformed_records"])
+            reply_missing_comment_ids += int(reply_result["missing_comment_ids"])
+            parent_records_received = int(reply_result["records_received"])
+            parent_failed = reply_result["outcome"] != "COMPLETE"
 
-            for page_index in range(500):
-                if run_control.stop_event.is_set():
-                    parent_failed = True
-                    break
-                if not recovery_budget.check_deadline():
-                    parent_failed = True
-                    safe_print(
-                        f" [W{worker_id}] Reply recovery budget exhausted "
-                        f"for parent {parent_id}."
-                    )
-                    break
-
-                try:
-                    batch = platform_adapter.fetch_reply_page(
-                        parent_comment_id=parent_id,
-                        cursor=reply_cursor,
-                        token=token_manager.get_token(),
-                    )
-                except Exception as error:
-                    safe_print(
-                        f" [W{worker_id}] Reply request failed "
-                        f"for parent {parent_id}: {error}"
-                    )
-                    reply_parent_errors += 1
-                    parent_failed = True
-                    break
-
-                if not isinstance(batch, dict) or batch.get("error"):
-                    safe_print(
-                        f" [W{worker_id}] Reply API error "
-                        f"for parent {parent_id}: "
-                        f"{batch.get('error') if isinstance(batch, dict) else 'invalid_response'}"
-                    )
-                    reply_parent_errors += 1
-                    parent_failed = True
-                    break
-
-                records = batch.get("comments")
-                if not isinstance(records, list):
-                    quarantine_malformed(batch, "reply_comments_field_not_list")
-                    reply_malformed_records += 1
-                    reply_parent_errors += 1
-                    parent_failed = True
-                    break
-
-                reply_pages += 1
-                parent_records_received += len(records)
-
-                raw_total = batch.get("reported_total")
-                page_total = None
-                if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total >= 0:
-                    page_total = raw_total
-                elif isinstance(raw_total, str) and raw_total.isdigit():
-                    page_total = int(raw_total)
-                if page_total is not None:
-                    max_reported_total = (
-                        page_total if max_reported_total is None
-                        else max(max_reported_total, page_total)
-                    )
-
-                for reply in records:
-                    if not isinstance(reply, dict):
-                        quarantine_malformed(reply, "reply_comment_not_object")
-                        reply_malformed_records += 1
-                        continue
-                    if not platform_adapter.is_comment_record(reply):
-                        quarantine_malformed(reply, "reply_comment_schema_unrecognized")
-                        reply_malformed_records += 1
-                        continue
-                    if not platform_adapter.has_minimum_content(reply):
-                        quarantine_malformed(reply, "reply_comment_text_missing_or_invalid")
-                        reply_malformed_records += 1
-                        continue
-                    if not platform_adapter.has_comment_id(reply):
-                        reply_missing_comment_ids += 1
+            if parent_failed:
+                reply_parent_errors += 1
+            else:
+                # Only append a parent's replies after its pagination completes.
+                # If interrupted, the durable checkpoint remains top-level-only.
+                for reply in reply_result["records"]:
                     if retain_comment(reply):
                         reply_records_retained += 1
 
-                has_more_value = batch.get("has_more")
-                if has_more_value is True:
-                    has_more = True
-                elif has_more_value is False:
-                    has_more = False
-                elif isinstance(has_more_value, int) and not isinstance(has_more_value, bool) and has_more_value in (0, 1):
-                    has_more = bool(has_more_value)
-                elif isinstance(has_more_value, str) and has_more_value.strip().lower() in {"0", "1", "true", "false"}:
-                    has_more = has_more_value.strip().lower() in {"1", "true"}
-                else:
-                    quarantine_malformed(batch, "reply_has_more_field_invalid")
-                    reply_malformed_records += 1
-                    reply_parent_errors += 1
-                    parent_failed = True
-                    break
-
-                should_continue = (
-                    has_more
-                    or bool(records)
-                    or (max_reported_total is not None and max_reported_total > reply_cursor)
-                )
-                if not should_continue:
-                    break
-
-                next_cursor_raw = batch.get("next_cursor")
-                if isinstance(next_cursor_raw, bool):
-                    next_cursor = None
-                elif isinstance(next_cursor_raw, int):
-                    next_cursor = next_cursor_raw
-                elif isinstance(next_cursor_raw, str) and next_cursor_raw.isdigit():
-                    next_cursor = int(next_cursor_raw)
-                else:
-                    next_cursor = None
-
-                if (
-                    next_cursor is None
-                    or next_cursor <= reply_cursor
-                    or next_cursor > (2 ** 63 - 1)
-                    or next_cursor in seen_cursors
-                ):
-                    safe_print(
-                        f" [W{worker_id}] Reply pagination stopped safely "
-                        f"for parent {parent_id}: invalid/non-advancing cursor."
-                    )
-                    reply_parent_errors += 1
-                    parent_failed = True
-                    break
-
-                seen_cursors.add(next_cursor)
-                reply_cursor = next_cursor
-            else:
-                safe_print(
-                    f" [W{worker_id}] Reply pagination safety limit reached "
-                    f"for parent {parent_id}."
-                )
-                reply_parent_errors += 1
-                parent_failed = True
-
             mismatch_reasons = []
+            reported_total = reply_result["reported_total"]
             if expected_reply_count is not None and expected_reply_count != parent_records_received:
                 mismatch_reasons.append("parent_reply_count_vs_observed")
-            if max_reported_total is not None and max_reported_total != parent_records_received:
+            if reported_total is not None and reported_total != parent_records_received:
                 mismatch_reasons.append("endpoint_reported_total_vs_observed")
             if (
                 expected_reply_count is not None
-                and max_reported_total is not None
-                and expected_reply_count != max_reported_total
+                and reported_total is not None
+                and expected_reply_count != reported_total
             ):
                 mismatch_reasons.append("parent_reply_count_vs_endpoint_total")
             reply_parent_diagnostics.append({
                 "parent_comment_id": parent_id,
                 "expected_reply_count": expected_reply_count,
                 "observed_reply_records": parent_records_received,
-                "endpoint_reported_total_high_water": max_reported_total,
+                "endpoint_reported_total_high_water": reported_total,
                 "count_mismatch": bool(mismatch_reasons),
                 "mismatch_reasons": mismatch_reasons,
-                "outcome": "FAILED" if parent_failed else "COMPLETE",
+                "outcome": reply_result["outcome"],
+                "error": reply_result["error"],
             })
-
-            if parent_failed:
-                # Do not silently treat a partially collected parent as complete.
-                continue
 
         if reply_queue_limit_reached:
             reply_parent_errors += 1
