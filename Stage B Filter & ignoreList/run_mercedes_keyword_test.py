@@ -279,6 +279,22 @@ def collect_parent_replies(
         }
 
 
+def append_quarantine_record(
+    path: Path, *, video_id: str, source_type: str, record: object, reason: str
+) -> None:
+    """Append one credential-scrubbed malformed record as JSONL."""
+    entry = {
+        "schema_version": 1,
+        "video_id": video_id,
+        "source_type": source_type,
+        "reason": reason,
+        "record": safe_source_payload(record),
+    }
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\\n")
+        handle.flush()
+
+
 def collection_is_complete(
     pagination_outcome: PaginatorOutcome,
     reply_errors: list[dict],
@@ -306,16 +322,10 @@ def main() -> int:
 
     def quarantine_top_level_comment(record: object, reason: str) -> None:
         nonlocal malformed_quarantined
-        entry = {
-            "schema_version": 1,
-            "video_id": VIDEO_ID,
-            "source_type": "top_level",
-            "reason": reason,
-            "record": safe_source_payload(record),
-        }
-        with quarantine_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
-            handle.flush()
+        append_quarantine_record(
+            quarantine_path, video_id=VIDEO_ID, source_type="top_level",
+            record=record, reason=reason,
+        )
         malformed_quarantined += 1
 
     logging.basicConfig(
