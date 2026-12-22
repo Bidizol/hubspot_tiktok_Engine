@@ -159,6 +159,10 @@ class CommentPaginator:
         terminal_page_fingerprint = None
         terminal_confirmation_count = 0
         malformed_records: List[Any] = []
+        # Keep the highest total observed for the entire run. TikTok's
+        # reported total can temporarily regress on later pages; a lower
+        # value must not make an earlier, higher total disappear.
+        reported_total_high_water: Optional[int] = None
 
         def remember_malformed(record: Any) -> None:
             # Every malformed record is persisted by the quarantine callback;
@@ -240,15 +244,27 @@ class CommentPaginator:
                         (isinstance(reported_total, bool) or not isinstance(reported_total, int)
                          or reported_total < 0)):
                     reported_total = None
+                if reported_total is not None:
+                    reported_total_high_water = (
+                        reported_total if reported_total_high_water is None
+                        else max(reported_total_high_water, reported_total)
+                    )
                 if (isinstance(page_size, bool) or not isinstance(page_size, int)
                         or page_size < 1 or page_size > 100):
                     page_size = 50
                 # TikTok can report has_more=False before the end of the
                 # offset-based list. Continue past that provisional signal
-                # when this page contains records or the API's total says
-                # there are still positions beyond the requested cursor.
+                # when this page contains records or the highest total seen
+                # anywhere in this run is still beyond the requested cursor.
+                # Do not let a later, lower reported_total cause early completion.
                 continue_pagination = has_more or bool(comments) or (
-                    reported_total is not None and reported_total > cursor
+                    reported_total_high_water is not None
+                    and reported_total_high_water > cursor
+                )
+                logger.info(
+                    "Top-level total evidence: video_id=%s cursor=%s "
+                    "page_reported_total=%s reported_total_high_water=%s",
+                    self.video_id, cursor, reported_total, reported_total_high_water,
                 )
                 if self.raw_collection:
                     # Raw mode fingerprints every item, including malformed/non-object
