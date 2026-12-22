@@ -278,3 +278,16 @@ def test_reply_resource_limits_are_explicit_and_bounded():
     assert runner.MAX_REPLY_PARENT_JOBS == 10_000
     assert runner.MAX_REPLY_PAGES_PER_PARENT == 500
     assert runner.RUN_TOTAL_TIMEOUT_SECONDS == 3_600
+
+
+
+def test_reply_parent_queue_guard_allows_limit_but_rejects_next_job():
+    at_limit = [{} for _ in range(runner.MAX_REPLY_PARENT_JOBS - 1)]
+    runner.ensure_reply_job_capacity(at_limit)
+    at_limit.append({})
+
+    with pytest.raises(
+        runner.PaginationStop,
+        match="max_reply_parent_jobs_reached",
+    ):
+        runner.ensure_reply_job_capacity(at_limit)
