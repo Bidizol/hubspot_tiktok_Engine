@@ -62,7 +62,6 @@ from errors.model import ScraperError, ErrorSeverity, ErrorOutcome
 
 
 
-from reply_paginator import MAX_REPLY_PAGES_PER_PARENT, collect_reply_pages
 from comment_paginator import (
 
     CommentPaginator,
@@ -112,7 +111,6 @@ from cache_safety import (
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 
 MAX_RETRIES = 3
-MAX_REPLY_PARENT_JOBS = 10_000
 
 from config import CACHE_DIR, MAX_COMMENTS as CONFIG_MAX_COMMENTS
 
@@ -479,7 +477,6 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
         "seen_cids": list(seen_cids),
 
         "comments": comments,
-        "resume_state": cached.get("resume_state"),
 
     }
 
@@ -488,7 +485,9 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
 
 
 def persist_checkpoint_for_mode(raw_collection: bool, **checkpoint_args):
-    """Persist raw and normalized progress at durable page boundaries."""
+    """Do not persist a second comments dataset in raw campaign collection mode."""
+    if raw_collection:
+        return None, None
     return save_and_load_cache_safe(**checkpoint_args)
 
 
@@ -516,20 +515,6 @@ def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, ba
 
 
 
-
-
-def clear_raw_collection_checkpoint(video_id: str) -> None:
-    """Remove completed raw collection data after its filtered campaign JSON is durable."""
-    normalized = str(video_id).strip()
-    if not normalized.isdigit() or not 1 <= len(normalized) <= 32:
-        raise ValueError("video_id must contain 1-32 decimal digits")
-    checkpoint = CACHE_DIR / f"tiktok_{normalized}.json"
-    previous = checkpoint.with_name(checkpoint.name + ".previous.json")
-    for path in (checkpoint, previous):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
 
 
 def export_run_results(results: list, run_id: str | None = None, run_metadata: dict | None = None) -> dict:
@@ -1228,94 +1213,66 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
-    # The production wrapper gives raw collection a campaign/keyword/count-scoped cache directory.
-    cached = load_cache(worker_id, video_id)
+    # Weekend raw mode starts from a fresh isolated cache, never a historical deduplicated checkpoint.
+    cached = None if raw_collection else load_cache(worker_id, video_id)
 
     if cached and cached.get("is_complete", False):
 
-        # A completed raw checkpoint is reusable if the process stopped after
-        # collection but before the campaign JSON/SQLite finalization completed.
-        cached_comments = (
-            list(cached.get("comments", []))
-            if raw_collection else [
-                normalize_comment_record(video_id, item)
-                for item in cached.get("comments", [])
-            ]
-        )
+        # Completed checkpoint data is immutable and is included in the run
+
+        # output even when it exhausts the new-collection budget.
+
+        cached_comments = [
+
+            normalize_comment_record(video_id, item)
+
+            for item in cached.get("comments", [])
+
+        ]
 
         if not run_control.reserve_comments(len(cached_comments)):
+
             safe_print(f"[W{worker_id}] Existing completed checkpoint exceeds the remaining run comment budget.")
 
-        reply_count = sum(
-            1 for item in cached_comments
-            if isinstance(item, dict) and item.get("is_reply") is True
-        )
-        missing_ids = sum(
-            1 for item in cached_comments
-            if not isinstance(item, dict) or item.get("comment_id") in (None, "")
-        )
-        if raw_collection:
-            return {
-                "video_id": video_id, "author": video_author, "worker_id": worker_id,
-                "total_comments": len(cached_comments),
-                "raw_records_retained": len(cached_comments),
-                "top_level_records_retained": len(cached_comments) - reply_count,
-                "reply_records_retained": reply_count,
-                "duplicate_reply_ids_skipped": 0,
-                "reply_parent_errors": 0,
-                "reply_pages": 0,
-                "reply_parent_diagnostics": [],
-                "reply_count_mismatches": 0,
-                "reply_malformed_records": 0,
-                "reply_missing_comment_ids": 0,
-                "reply_queue_limit_reached": False,
-                "collection_mode": "raw_no_dedupe",
-                "total_batches": int(cached.get("batch_number", 0)),
-                "tokens_used": 0, "proxy_rotations": 0, "duplicates_skipped": 0,
-                "invalid_missing_ids": missing_ids, "status": "completed",
-                "stop_reason": "existing_completed_checkpoint",
-                "cache_errors": [], "pagination_outcome": "COMPLETE",
-                "pagination_metrics": cached.get("resume_state") or {},
-                "recovery_budget": recovery_budget.snapshot(),
-                "malformed_comments": [],
-                "malformed_comments_path": None,
-                "malformed_comments_count": 0,
-                "records_received": 0, "valid_comments": None, "new_comments": None,
-                "normalization_anomalies": {},
-                "interrupted": False,
-                "comments": cached_comments,
-            }
+        # A completed checkpoint is never truncated to satisfy a run-level cap.
 
         return {
+
             "video_id": video_id, "author": video_author, "worker_id": worker_id,
+
             "total_comments": len(cached.get("comments", [])),
+
             "total_batches": int(cached.get("batch_number", 0)),
+
             "tokens_used": 0, "proxy_rotations": 0, "duplicates_skipped": 0,
+
             "invalid_missing_ids": 0, "status": "completed",
+
             "stop_reason": "existing_completed_checkpoint",
+
             "cache_errors": [], "pagination_outcome": "COMPLETE",
+
             "pagination_metrics": {}, "recovery_budget": recovery_budget.snapshot(),
+
             "malformed_comments": [], "malformed_comments_path": None,
+
             "records_received": 0, "valid_comments": 0, "new_comments": 0,
+
             "normalization_anomalies": {},
+
             "comments": cached_comments,
+
         }
 
     if cached and not cached.get("is_complete", False):
 
-        all_comments = (
-            list(cached.get("comments", []))
-            if raw_collection else [
-                normalize_comment_record(video_id, item)
-                for item in cached.get("comments", [])
-            ]
-        )
+        all_comments = [normalize_comment_record(video_id, item) for item in cached.get("comments", [])]
 
         if not run_control.reserve_comments(len(all_comments)):
 
             safe_print(f"[W{worker_id}] Run resource boundary reached before resuming this video.")
 
-        seen_cids = set() if raw_collection else set(cached.get("seen_cids", []))
+        seen_cids = set(cached.get("seen_cids", []))
 
         # Migrate legacy raw-ID dedup keys to the normalized key namespace.
 
@@ -1366,8 +1323,6 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
     last_checkpoint_cursor = cursor
 
     last_checkpoint_batch = base_batch_number
-    last_checkpoint_comment_count = len(all_comments)
-    last_resume_state = cached.get("resume_state") if cached else None
 
     cache_errors = []
 
@@ -1545,20 +1500,10 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
     def persist_batch(batch_info):
 
         nonlocal last_checkpoint_cursor, last_checkpoint_batch
-        nonlocal last_checkpoint_comment_count, last_resume_state
-
-        if batch_info.get("page_truncated"):
-            # A partial page is not a durable cursor boundary. Discard its
-            # in-memory records and resume from the previous complete page.
-            del all_comments[last_checkpoint_comment_count:]
-            return
 
         candidate_cursor = batch_info["checkpoint_cursor"]
 
-        candidate_batch = (
-            batch_info["batch_number"]
-            if raw_collection else base_batch_number + batch_info["batch_number"]
-        )
+        candidate_batch = base_batch_number + batch_info["batch_number"]
 
         _, save_error = persist_checkpoint_for_mode(
 
@@ -1585,14 +1530,12 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             stop_reason=batch_info.get("stop_reason"),
 
             run_id=run_id,
-            resume_state=batch_info.get("resume_state"),
 
         )
 
         if save_error:
 
             cache_errors.append(str(save_error))
-            del all_comments[last_checkpoint_comment_count:]
 
             safe_print(
 
@@ -1611,8 +1554,6 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         last_checkpoint_cursor = candidate_cursor
 
         last_checkpoint_batch = candidate_batch
-        last_checkpoint_comment_count = len(all_comments)
-        last_resume_state = batch_info.get("resume_state")
 
 
 
@@ -1636,9 +1577,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
             worker_id=worker_id,
 
-            max_batches=DEFAULT_MAX_BATCHES if raw_collection else DEFAULT_MAX_BATCHES - base_batch_number,
+            max_batches=DEFAULT_MAX_BATCHES - base_batch_number,
 
-            max_comments=MAX_COMMENTS if raw_collection else remaining_comments,
+            max_comments=remaining_comments,
 
             transport=transport,
 
@@ -1657,7 +1598,6 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             initial_cursor=cursor,
 
             mstoken=token_manager.get_token,
-            resume_state=last_resume_state if raw_collection else None,
 
             on_comment=retain_comment,
 
@@ -1668,17 +1608,10 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         )
 
         naturally_completed = pagination_result.outcome == PaginatorOutcome.COMPLETED
-        if pagination_result.metadata.malformed_rejected:
-            naturally_completed = False
 
         stop_reason = pagination_result.metadata.stop_reason or pagination_result.outcome.name.lower()
-        if pagination_result.metadata.malformed_rejected:
-            stop_reason = "top_level_malformed_records_quarantined"
 
-        total_batches = (
-            pagination_result.metadata.batch_number
-            if raw_collection else base_batch_number + pagination_result.metadata.batch_number
-        )
+        total_batches = base_batch_number + pagination_result.metadata.batch_number
 
         # The checkpoint callback owns the durable cursor. Never copy the
 
@@ -1702,23 +1635,24 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
-    # Production campaign mode: collect replies after top-level pagination.
+    # Weekend Testing only: collect replies after top-level pagination.
     reply_records_retained = 0
     duplicate_reply_ids_skipped = 0
     reply_parent_errors = 0
     reply_pages = 0
-    reply_parent_diagnostics = []
-    reply_malformed_records = 0
-    reply_missing_comment_ids = 0
-    reply_queue_limit_reached = False
     top_level_records_retained = len(all_comments)
-    reply_stage_started = False
 
-    if raw_collection and naturally_completed and __import__("os").environ.get(
+    if raw_collection and __import__("os").environ.get(
         "STAGE_B_COLLECT_REPLIES"
     ) == "1":
-        reply_stage_started = True
         top_level_snapshot = list(all_comments)
+        known_ids = {
+            str(item.get("comment_id"))
+            for item in all_comments
+            if isinstance(item, dict)
+            and item.get("comment_id") not in (None, "")
+        }
+
         parents = []
         for item in top_level_snapshot:
             if not isinstance(item, dict):
@@ -1741,121 +1675,117 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                 reply_count = 0
 
             if reply_count > 0:
-                if len(parents) >= MAX_REPLY_PARENT_JOBS:
-                    reply_queue_limit_reached = True
-                    break
-                parents.append({
-                    "parent_comment_id": str(parent_id),
-                    "expected_reply_count": reply_count,
-                })
+                parents.append(str(parent_id))
 
         safe_print(
-            f" [W{worker_id}] REPLY COLLECTION: "
+            f" [W{worker_id}] WEEKEND REPLIES: "
             f"{len(parents)} parent comments have replies."
         )
 
-        for parent_job in parents:
+        for parent_id in parents:
             if run_control.stop_event.is_set():
-                reply_parent_errors += 1
                 break
 
-            parent_id = parent_job["parent_comment_id"]
-            expected_reply_count = parent_job["expected_reply_count"]
-            reply_result = collect_reply_pages(
-                adapter=platform_adapter,
-                token_provider=token_manager.get_token,
-                parent_comment_id=parent_id,
-                deadline_check=recovery_budget.check_deadline,
-                on_malformed=quarantine_malformed,
-                max_pages=MAX_REPLY_PAGES_PER_PARENT,
-            )
-            reply_pages += int(reply_result["pages_requested"])
-            reply_malformed_records += int(reply_result["malformed_records"])
-            reply_missing_comment_ids += int(reply_result["missing_comment_ids"])
-            parent_records_received = int(reply_result["records_received"])
-            parent_failed = reply_result["outcome"] != "COMPLETE"
+            reply_cursor = 0
+            seen_cursors = set()
 
-            if parent_failed:
-                reply_parent_errors += 1
-            else:
-                # Only append a parent's replies after its pagination completes.
-                # If interrupted, the durable checkpoint remains top-level-only.
-                for reply in reply_result["records"]:
+            for page_index in range(100):
+                if run_control.stop_event.is_set():
+                    break
+
+                try:
+                    batch = platform_adapter.fetch_reply_page(
+                        parent_comment_id=parent_id,
+                        cursor=reply_cursor,
+                        token=token_manager.get_token(),
+                    )
+                except Exception as error:
+                    safe_print(
+                        f" [W{worker_id}] Reply request failed "
+                        f"for parent {parent_id}: {error}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                if batch.get("error"):
+                    safe_print(
+                        f" [W{worker_id}] Reply API error "
+                        f"for parent {parent_id}: {batch.get('error')}"
+                    )
+                    reply_parent_errors += 1
+                    break
+
+                reply_pages += 1
+                for reply in batch.get("comments", []):
+                    if not isinstance(reply, dict):
+                        continue
+                    reply_id = reply.get("cid")
+                    if reply_id in (None, ""):
+                        continue
+
+                    reply_id = str(reply_id)
+                    if reply_id in known_ids:
+                        duplicate_reply_ids_skipped += 1
+                        continue
+
+                    known_ids.add(reply_id)
                     if retain_comment(reply):
                         reply_records_retained += 1
 
-            mismatch_reasons = []
-            reported_total = reply_result["reported_total"]
-            if expected_reply_count is not None and expected_reply_count != parent_records_received:
-                mismatch_reasons.append("parent_reply_count_vs_observed")
-            if reported_total is not None and reported_total != parent_records_received:
-                mismatch_reasons.append("endpoint_reported_total_vs_observed")
-            if (
-                expected_reply_count is not None
-                and reported_total is not None
-                and expected_reply_count != reported_total
-            ):
-                mismatch_reasons.append("parent_reply_count_vs_endpoint_total")
-            reply_parent_diagnostics.append({
-                "parent_comment_id": parent_id,
-                "expected_reply_count": expected_reply_count,
-                "observed_reply_records": parent_records_received,
-                "endpoint_reported_total_high_water": reported_total,
-                "count_mismatch": bool(mismatch_reasons),
-                "mismatch_reasons": mismatch_reasons,
-                "outcome": reply_result["outcome"],
-                "error": reply_result["error"],
-            })
+                if batch.get("has_more") not in (True, 1, "1"):
+                    break
 
-        if reply_queue_limit_reached:
-            reply_parent_errors += 1
+                next_cursor = batch.get("next_cursor")
+                try:
+                    next_cursor = int(next_cursor)
+                except (TypeError, ValueError):
+                    reply_parent_errors += 1
+                    break
 
-        if reply_malformed_records:
-            naturally_completed = False
-            stop_reason = "reply_malformed_records_quarantined"
+                if next_cursor <= reply_cursor or next_cursor in seen_cursors:
+                    reply_parent_errors += 1
+                    break
 
-        if reply_parent_errors:
-            naturally_completed = False
-            if not stop_reason or stop_reason == "completed":
-                stop_reason = "reply_parent_collection_failed"
+                seen_cursors.add(reply_cursor)
+                reply_cursor = next_cursor
+            else:
+                reply_parent_errors += 1
+                safe_print(
+                    f" [W{worker_id}] Reply pagination safety limit reached "
+                    f"for parent {parent_id}."
+                )
 
     top_level_records_retained = len(all_comments) - reply_records_retained
 
     # A partial/failed pagination result must never be saved as complete.
 
-    if raw_collection and reply_stage_started and not naturally_completed:
-        # Keep the last durable top-level-only checkpoint. Partial reply pages
-        # are deliberately not checkpointed; the reply stage is replayed safely.
-        saved_path, save_error = None, None
-    else:
-        saved_path, save_error = persist_checkpoint_for_mode(
-    
-            raw_collection,
-    
-            cache_dir=CACHE_DIR,
-    
-            worker_id=worker_id,
-    
-            video_id=video_id,
-    
-            comments=all_comments,
-    
-            seen_cids=seen_cids,
-    
-            batch_number=last_checkpoint_batch,
-    
-            cursor=last_checkpoint_cursor,
-    
-            is_final=naturally_completed,
-    
-            completion_state="COMPLETE" if naturally_completed else "IN_PROGRESS",
-    
-            stop_reason=stop_reason,
-    
-            run_id=run_id,
-            resume_state=last_resume_state,
-    
-        )
+    saved_path, save_error = persist_checkpoint_for_mode(
+
+        raw_collection,
+
+        cache_dir=CACHE_DIR,
+
+        worker_id=worker_id,
+
+        video_id=video_id,
+
+        comments=all_comments,
+
+        seen_cids=seen_cids,
+
+        batch_number=last_checkpoint_batch,
+
+        cursor=last_checkpoint_cursor,
+
+        is_final=naturally_completed,
+
+        completion_state="COMPLETE" if naturally_completed else "IN_PROGRESS",
+
+        stop_reason=stop_reason,
+
+        run_id=run_id,
+
+    )
 
     if save_error:
 
@@ -1885,14 +1815,6 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         "duplicate_reply_ids_skipped": duplicate_reply_ids_skipped if raw_collection else None,
         "reply_parent_errors": reply_parent_errors if raw_collection else None,
         "reply_pages": reply_pages if raw_collection else None,
-        "reply_parent_diagnostics": reply_parent_diagnostics if raw_collection else None,
-        "reply_count_mismatches": (
-            sum(1 for item in reply_parent_diagnostics if item["count_mismatch"])
-            if raw_collection else None
-        ),
-        "reply_malformed_records": reply_malformed_records if raw_collection else None,
-        "reply_missing_comment_ids": reply_missing_comment_ids if raw_collection else None,
-        "reply_queue_limit_reached": reply_queue_limit_reached if raw_collection else None,
 
         "collection_mode": "raw_no_dedupe" if raw_collection else "normalized_deduplicated",
 
