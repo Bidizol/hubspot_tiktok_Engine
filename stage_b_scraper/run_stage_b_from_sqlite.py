@@ -225,49 +225,6 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
     conn.commit()
 
 
-def persist_incremental_pagination_report(
-    campaign,
-    video_id: str,
-    run_id: str,
-    target_public_count: int,
-    diagnostic: dict,
-) -> str:
-    """Persist aggregate ordering evidence only; never store comment content or IDs."""
-    report_dir = STAGE_B_DIR / "incremental_pagination_reports"
-    report_dir.mkdir(parents=True, exist_ok=True)
-    filename = (
-        f"{safe_path_component(campaign['portal_id'], 'portal_id')}_"
-        f"{safe_path_component(campaign['campaign_id'], 'campaign_id')}_"
-        f"{safe_path_component(run_id, 'run_id')}.json"
-    )
-    destination = report_dir / filename
-    payload = {
-        "created_at_utc": now_utc(),
-        "run_id": run_id,
-        "portal_id": str(campaign["portal_id"]),
-        "campaign_id": str(campaign["campaign_id"]),
-        "video_id": str(video_id),
-        "target_public_count": int(target_public_count),
-        "diagnostic": diagnostic,
-    }
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix=f".{filename}.", suffix=".tmp", dir=str(report_dir)
-    )
-    temporary_path = Path(temporary_name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary_path, destination)
-    except Exception:
-        temporary_path.unlink(missing_ok=True)
-        raise
-    return str(destination)
-
-
 def persist_campaign_json(source_payload: dict | str | Path, campaign, video_id: str,
                           target_public_count: int) -> tuple[str, int]:
     """Atomically replace the campaign's one authoritative JSON from in-memory results.
@@ -364,7 +321,7 @@ def persist_campaign_json(source_payload: dict | str | Path, campaign, video_id:
     return str(destination), len(verified["comments"])
 
 
-def acquire_standalone_locks():
+def acquire_pipeline_locks():
     handles = []
     lock_paths = [
         ROOT / "pipeline.lock",
@@ -378,7 +335,7 @@ def acquire_standalone_locks():
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 handle.close()
-                raise RuntimeError(f"Cannot start standalone Stage B; lock is busy: {lock_path}")
+                raise RuntimeError(f"Cannot start Stage B; lock is busy: {lock_path}")
             handles.append(handle)
         return handles
     except Exception:
@@ -420,7 +377,7 @@ def _stage_c_comment(match: dict, video_id: str) -> dict:
 
 
 def collect_campaign_with_filter_ignorelist(
-    campaign, video_id: str, author: str, keywords: list[str],
+    campaign, video_id: str, keywords: list[str],
     ignored_ids: set[str], target_count: int, cache_dir: Path, run_id: str,
 ) -> tuple[list[dict], dict]:
     """Run the standalone paginator/reply logic using SQLite campaign scope."""
@@ -837,10 +794,10 @@ def collect_campaign_with_filter_ignorelist(
 
 
 def run(args) -> int:
-    standalone_locks = []
+    pipeline_locks = []
     if not args.dry_run and os.environ.get("PIPELINE_LOCK_HELD") != "1":
         try:
-            standalone_locks = acquire_standalone_locks()
+            pipeline_locks = acquire_pipeline_locks()
         except Exception as error:
             print(f"ERROR: {error}")
             return 2
@@ -917,19 +874,12 @@ def run(args) -> int:
         stage_c_failures = 0
         for index, campaign in enumerate(queue, 1):
             try:
-                video_id, author = parse_video_target(campaign["url"])
+                video_id, _author = parse_video_target(campaign["url"])
                 keywords = parse_keywords(campaign["keywords"])
                 target_count = int(campaign["total_comments_count"] or 0)
                 ignored_ids = load_processed_comment_ids(
                     conn, campaign["portal_id"], campaign["campaign_id"], video_id, keywords
                 )
-                scope_payload = json.dumps({
-                    "portal_id": str(campaign["portal_id"]),
-                    "campaign_id": str(campaign["campaign_id"]),
-                    "video_id": video_id,
-                    "keywords": keywords,
-                }, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                scope_key = hashlib.sha256(scope_payload.encode("utf-8")).hexdigest()[:24]
                 campaign_cache_dir = (
                     Path(args.data_dir).expanduser().resolve() / "cache"
                     if args.data_dir else STAGE_B_DIR / "cache_filter_ignorelist"
@@ -943,7 +893,7 @@ def run(args) -> int:
                     f"public_count={target_count}, ignored_ids={len(ignored_ids)}"
                 )
                 comments, summary = collect_campaign_with_filter_ignorelist(
-                    campaign, video_id, author, keywords, ignored_ids,
+                    campaign, video_id, keywords, ignored_ids,
                     target_count, campaign_cache_dir, run_id,
                 )
                 if not summary["collection_complete"]:
@@ -1019,7 +969,7 @@ def run(args) -> int:
         return 0 if failures == 0 and stage_c_failures == 0 else 2
     finally:
         conn.close()
-        for handle in reversed(standalone_locks):
+        for handle in reversed(pipeline_locks):
             handle.close()
 
 
