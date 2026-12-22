@@ -703,7 +703,7 @@ def collect_campaign_with_filter_ignorelist(
                         "parent_comment_id": str(job["parent_comment_id"]),
                         "text": comment_text,
                         "normalized": normalized,
-                        "raw_record": source_record,
+                        "raw_record": safe_source_payload(source_record),
                     })
             return {
                 "parent_comment_id": job["parent_comment_id"],
