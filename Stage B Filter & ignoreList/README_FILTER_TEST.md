@@ -10,7 +10,7 @@ This temporary, isolated experiment is restricted to one public TikTok video and
 From the repository root:
 
 \`\`\`bash
-PYTHONPATH=stage_b_filter venv/bin/python3 stage_b_filter/run_mercedes_keyword_test.py
+PYTHONPATH=Stage B Filter & ignoreList venv/bin/python3 Stage B Filter & ignoreList/run_mercedes_keyword_test.py
 \`\`\`
 
 ## Collection model
@@ -40,7 +40,7 @@ The maximum request concurrency is therefore one top-level request plus two repl
 
 The combined matched-only JSON is written to:
 
-\`stage_b_filter/test_output/galaxy_s26_ultra_samsung_with_replies_<UTC timestamp>.json\`
+\`Stage B Filter & ignoreList/test_output/galaxy_s26_ultra_samsung_with_replies_<UTC timestamp>.json\`
 
 It reports top-level pagination metrics separately from reply metrics, including scheduled parent jobs, reply pages requested, reply records received, matching replies retained, and failures.
 
@@ -48,4 +48,4 @@ It reports top-level pagination metrics separately from reply metrics, including
 
 The entrypoint does not invoke the production runner, campaign SQLite database, Content directory, Supabase, HubSpot, Stage A, or Stage C. It has no campaign list; the target URL/video ID and keyword list are fixed in \`run_mercedes_keyword_test.py\`.
 
-The copied pagination, adapter, token manager, and transport modules are used for the test. The copied configuration module is used only for HTTP/proxy settings and creates runtime directories under this \`stage_b_filter\` directory. Test output is local and excluded from Git.
+The copied pagination, adapter, token manager, and transport modules are used for the test. The copied configuration module is used only for HTTP/proxy settings and creates runtime directories under this \`Stage B Filter & ignoreList\` directory. Test output is local and excluded from Git.
