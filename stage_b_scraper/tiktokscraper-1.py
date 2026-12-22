@@ -1656,10 +1656,17 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         )
 
         naturally_completed = pagination_result.outcome == PaginatorOutcome.COMPLETED
+        if pagination_result.metadata.malformed_rejected:
+            naturally_completed = False
 
         stop_reason = pagination_result.metadata.stop_reason or pagination_result.outcome.name.lower()
+        if pagination_result.metadata.malformed_rejected:
+            stop_reason = "top_level_malformed_records_quarantined"
 
-        total_batches = base_batch_number + pagination_result.metadata.batch_number
+        total_batches = (
+            pagination_result.metadata.batch_number
+            if raw_collection else base_batch_number + pagination_result.metadata.batch_number
+        )
 
         # The checkpoint callback owns the durable cursor. Never copy the
 
@@ -1693,10 +1700,12 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
     reply_missing_comment_ids = 0
     reply_queue_limit_reached = False
     top_level_records_retained = len(all_comments)
+    reply_stage_started = False
 
-    if raw_collection and __import__("os").environ.get(
+    if raw_collection and naturally_completed and __import__("os").environ.get(
         "STAGE_B_COLLECT_REPLIES"
     ) == "1":
+        reply_stage_started = True
         top_level_snapshot = list(all_comments)
         parents = []
         for item in top_level_snapshot:
@@ -1923,34 +1932,39 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
     # A partial/failed pagination result must never be saved as complete.
 
-    saved_path, save_error = persist_checkpoint_for_mode(
-
-        raw_collection,
-
-        cache_dir=CACHE_DIR,
-
-        worker_id=worker_id,
-
-        video_id=video_id,
-
-        comments=all_comments,
-
-        seen_cids=seen_cids,
-
-        batch_number=last_checkpoint_batch,
-
-        cursor=last_checkpoint_cursor,
-
-        is_final=naturally_completed,
-
-        completion_state="COMPLETE" if naturally_completed else "IN_PROGRESS",
-
-        stop_reason=stop_reason,
-
-        run_id=run_id,
-        resume_state=last_resume_state,
-
-    )
+    if raw_collection and reply_stage_started and not naturally_completed:
+        # Keep the last durable top-level-only checkpoint. Partial reply pages
+        # are deliberately not checkpointed; the reply stage is replayed safely.
+        saved_path, save_error = None, None
+    else:
+        saved_path, save_error = persist_checkpoint_for_mode(
+    
+            raw_collection,
+    
+            cache_dir=CACHE_DIR,
+    
+            worker_id=worker_id,
+    
+            video_id=video_id,
+    
+            comments=all_comments,
+    
+            seen_cids=seen_cids,
+    
+            batch_number=last_checkpoint_batch,
+    
+            cursor=last_checkpoint_cursor,
+    
+            is_final=naturally_completed,
+    
+            completion_state="COMPLETE" if naturally_completed else "IN_PROGRESS",
+    
+            stop_reason=stop_reason,
+    
+            run_id=run_id,
+            resume_state=last_resume_state,
+    
+        )
 
     if save_error:
 
