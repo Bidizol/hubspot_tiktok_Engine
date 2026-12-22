@@ -6,9 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import importlib
-import importlib.util
 import json
-import math
 import os
 import re
 import sqlite3
@@ -28,48 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
-ENGINE_FILE = STAGE_B_DIR / "tiktokscraper-1.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
-RAW_COLLECTION_MIN_COMMENTS = 10_000
-RAW_COLLECTION_MAX_COMMENTS = 25_000
-RAW_COLLECTION_HEADROOM = 1.15
-
-
-def raw_collection_comment_limit(public_count: int) -> int:
-    """Match the tested weekend collector's per-campaign safety limit."""
-    count = int(public_count or 0)
-    if count < 0:
-        raise ValueError("public_count cannot be negative")
-    return min(
-        RAW_COLLECTION_MAX_COMMENTS,
-        max(RAW_COLLECTION_MIN_COMMENTS, math.ceil(count * RAW_COLLECTION_HEADROOM)),
-    )
-
-
-
-def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
-                              public_count: int) -> tuple[dict, int]:
-    """Invoke the production scraper with the tested weekend collection settings."""
-    comment_limit = raw_collection_comment_limit(public_count)
-    engine.MAX_COMMENTS = comment_limit
-    previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
-    os.environ["STAGE_B_COLLECT_REPLIES"] = "1"
-    try:
-        result = engine.scrape_videos_and_export(
-            [(video_id, author)],
-            max_workers=1,
-            run_id=run_id,
-            raw_collection=True,
-            export_outputs=False,
-        )
-    finally:
-        if previous_reply_setting is None:
-            os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
-        else:
-            os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
-    return result, comment_limit
-
-
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -107,31 +64,11 @@ def parse_video_target(url: str) -> tuple[str, str]:
     return video_id, author
 
 
-def load_engine(data_dir: str | None = None):
-    os.environ["MAX_WORKERS"] = "1"
-    if data_dir:
-        data_root = Path(data_dir).expanduser().resolve()
-        os.environ["CACHE_DIR"] = str(data_root / "cache")
-        os.environ["OUTPUT_DIR"] = str(data_root / "results")
-        os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
-        os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
-    if not ENGINE_FILE.is_file():
-        raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
-    sys.path.insert(0, str(STAGE_B_DIR))
-    sys.path.insert(0, str(ROOT))
-    spec = importlib.util.spec_from_file_location("stage_b_tiktok_engine", ENGINE_FILE)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Could not load the existing Stage B scraper module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def require_schema(conn: sqlite3.Connection) -> None:
     """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
-        "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
+        "campaign_id", "portal_id", "name", "url", "keywords", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
@@ -374,6 +311,7 @@ def run(args) -> int:
         queue = load_queue(conn, args.limit, args.force_campaign_id)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
 
+        failures = 0
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
