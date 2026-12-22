@@ -56,6 +56,7 @@ class ProductionReplyPaginationTests(unittest.TestCase):
             {"comments": [{"cid": "r1", "text": "one"}], "has_more": False,
              "next_cursor": 40, "reported_total": 30},
             {"comments": [], "has_more": False, "next_cursor": 60, "reported_total": 30},
+            {"comments": [], "has_more": False, "next_cursor": 60, "reported_total": 30},
         ])
         self.assertEqual(result["outcome"], "COMPLETE")
         self.assertEqual(result["reported_total"], 50)
