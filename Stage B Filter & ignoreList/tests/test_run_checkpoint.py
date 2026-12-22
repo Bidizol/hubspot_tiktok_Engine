@@ -90,3 +90,24 @@ def test_clear_removes_only_checkpoint(tmp_path):
 
     assert not path.exists()
     assert backup.read_text(encoding="utf-8") == "keep"
+
+
+
+def test_finalizing_checkpoint_can_be_loaded_for_commit_recovery(tmp_path):
+    path = tmp_path / "run_checkpoint.json"
+    output = tmp_path / "completed.json"
+    output.write_text("{}", encoding="utf-8")
+    store = RunCheckpoint(path=path, video_id=VIDEO_ID, keywords=KEYWORDS)
+    store.save({
+        "status": "finalizing",
+        "top_level_matches": [],
+        "reply_parent_jobs": [],
+        "completed_reply_results": [],
+        "final_new_ids": ["new-id"],
+        "final_output_path": str(output),
+    })
+
+    loaded = store.load()
+
+    assert loaded["status"] == "finalizing"
+    assert loaded["final_new_ids"] == ["new-id"]
