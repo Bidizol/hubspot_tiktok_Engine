@@ -9,10 +9,18 @@ video/keyword-scoped Ignore List. Runtime stages never execute DDL.
 from __future__ import annotations
 
 import argparse
+import re
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import record_processed_comment_ids
+from keyword_matching import parse_keywords
 
 VERSION = 3
 
@@ -113,6 +121,51 @@ def _backup(conn: sqlite3.Connection, db_path: Path) -> Path:
     finally:
         backup.close()
     return backup_path
+
+
+def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
+    """Seed the Ignore List from existing local leads without copying comment text."""
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(comment_leads)")
+    }
+    required = {"campaign_id", "tiktok_comment_id", "created_at"}
+    if not required.issubset(columns):
+        return 0
+
+    grouped: dict[tuple[str, str], tuple[list[str], set[str]]] = {}
+    rows = conn.execute(
+        """
+        SELECT cs.url, cs.keywords, cl.tiktok_comment_id
+          FROM comment_leads AS cl
+          JOIN campaigns_sync AS cs ON cs.campaign_id = cl.campaign_id
+         WHERE cl.tiktok_comment_id IS NOT NULL
+           AND trim(CAST(cl.tiktok_comment_id AS TEXT)) <> ''
+        """
+    )
+    for row in rows:
+        url = str(row["url"] or "")
+        match = re.search(r"/video/(\\d+)(?:/|$)", url)
+        if not match:
+            continue
+        video_id = match.group(1)
+        keywords = parse_keywords(row["keywords"])
+        if not keywords:
+            continue
+        keyword_json = json.dumps(
+            keywords, ensure_ascii=False, separators=(",", ":")
+        )
+        key = (video_id, keyword_json)
+        if key not in grouped:
+            grouped[key] = (keywords, set())
+        grouped[key][1].add(str(row["tiktok_comment_id"]).strip())
+
+    now = datetime.now(timezone.utc).isoformat()
+    inserted = 0
+    for (video_id, _keyword_json), (keywords, ids) in grouped.items():
+        inserted += record_processed_comment_ids(
+            conn, video_id, keywords, ids, now_utc=now
+        )
+    return inserted
 
 
 def migrate(db_path: Path, apply: bool = False) -> int:
@@ -245,6 +298,9 @@ def migrate(db_path: Path, apply: bool = False) -> int:
             for statement in CREATE_IGNORE_LIST_SQL.split(';'):
                 if statement.strip():
                     conn.execute(statement)
+            backfilled_ignore_ids = _backfill_ignore_list(conn)
+            if backfilled_ignore_ids:
+                print(f"Ignore List IDs backfilled from existing comment_leads: {backfilled_ignore_ids}")
             ignore_scope_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_scopes)")
             }
