@@ -1228,7 +1228,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
-    # Weekend raw mode starts from a fresh isolated cache, never a historical deduplicated checkpoint.
+    # The production wrapper gives raw collection a campaign/keyword/count-scoped cache directory.
     cached = load_cache(worker_id, video_id)
 
     if cached and cached.get("is_complete", False):
