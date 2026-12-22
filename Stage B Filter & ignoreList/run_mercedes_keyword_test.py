@@ -593,7 +593,6 @@ def _main_locked(run_id: str) -> int:
         elapsed_timeout_seconds=900,
     )
 
-    reply_futures = []
 
     def inspect_top_level_comment(source_record: dict) -> bool:
         nonlocal event_sequence
@@ -901,6 +900,8 @@ def _main_locked(run_id: str) -> int:
             len(new_ids),
             len(updated_ignore_ids),
         )
+        checkpoint_store.clear()
+        logging.info("Completed run checkpoint removed: %s", RUN_CHECKPOINT_PATH)
     else:
         logging.warning(
             "Collection incomplete; Ignore List was not updated. "
