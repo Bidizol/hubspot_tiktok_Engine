@@ -16,7 +16,6 @@ import sys
 import tempfile
 import uuid
 import time
-import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,7 +27,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ignore_list_store import load_processed_comment_ids
-from incremental_pagination_diagnostics import evaluate_incremental_pagination_order
 from keyword_matching import matching_keywords, parse_keywords
 
 STAGE_B_DIR = ROOT / "stage_b_scraper"
@@ -39,7 +37,7 @@ import config
 from cache_safety import load_cache_safe, save_and_load_cache_safe
 from comment_paginator import CommentPaginator, PaginationStop, PaginatorOutcome
 from comment_schema import safe_source_payload
-from coordinated_retry import RecoveryBudget
+from recovery_budget import RecoveryBudget
 from http_transport import HTTPTransport
 from platform_adapters import TikTokAdapter
 from reply_paginator import collect_reply_pages
@@ -433,6 +431,7 @@ def collect_campaign_with_filter_ignorelist(
         "campaign_id": str(campaign["campaign_id"]),
         "video_id": str(video_id),
         "keywords": keywords,
+        "target_public_count": int(target_count),
     }
     scope_key = hashlib.sha256(
         json.dumps(scope_payload, ensure_ascii=False, sort_keys=True,
@@ -503,7 +502,7 @@ def collect_campaign_with_filter_ignorelist(
         transport=transport, adapter=adapter, retry_budget=recovery_budget,
         max_batches=500, max_comments=comment_limit,
         max_consecutive_empty=12, stalled_timeout_seconds=600,
-        elapsed_timeout_seconds=900, raw_collection=True,
+        elapsed_timeout_seconds=900,
     )
 
     def save_checkpoint(paginator_state=None, top_complete=None):
@@ -787,8 +786,11 @@ def collect_campaign_with_filter_ignorelist(
         (saved_paginator_state or {}).get("malformed_rejected", 0)
     )
     reply_malformed = sum(int(item.get("malformed_records", 0)) for item in reply_results)
+    malformed_quarantined_total = malformed_quarantined + sum(
+        int(item.get("quarantine_count", 0)) for item in reply_results
+    )
     malformed_rejected = top_malformed + reply_malformed
-    malformed_complete = malformed_rejected == 0 and malformed_quarantined == malformed_rejected
+    malformed_complete = malformed_rejected == 0 and malformed_quarantined_total == malformed_rejected
     collection_complete = (
         top_outcome == PaginatorOutcome.COMPLETE
         and not reply_errors
@@ -819,7 +821,7 @@ def collect_campaign_with_filter_ignorelist(
         "reply_matches": len(reply_matches),
         "reply_errors": reply_errors,
         "malformed_records_rejected": malformed_rejected,
-        "malformed_records_quarantined": malformed_quarantined,
+        "malformed_records_quarantined": malformed_quarantined_total,
         "missing_reply_parent_ids": len(reply_parent_missing_id),
         "comments_received_total": total_received,
         "ignored_ids_loaded": len(ignored_ids),
