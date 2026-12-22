@@ -441,6 +441,8 @@ def collect_campaign_with_filter_ignorelist(
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
     checkpoint, checkpoint_status = load_cache_safe(checkpoint_dir, 1, video_id)
+    if checkpoint is None and checkpoint_status != "checkpoint_missing":
+        raise RuntimeError("Could not safely inspect Stage B checkpoint: " + checkpoint_status)
     if checkpoint is not None and checkpoint.get("_quarantined"):
         raise RuntimeError(
             "Scraper checkpoint was corrupt and quarantined; refusing to restart "
@@ -458,10 +460,11 @@ def collect_campaign_with_filter_ignorelist(
         and checkpoint.get("resume_state", {}).get("quarantine_file")
         else quarantine_dir / ("malformed_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + ".jsonl")
     )
-    if checkpoint and checkpoint.get("resume_state", {}).get("scope_key") != scope_key:
-        raise RuntimeError("Scraper checkpoint campaign/keyword scope mismatch")
-
     state = checkpoint.get("resume_state", {}) if checkpoint else {}
+    if checkpoint and not isinstance(state, dict):
+        raise RuntimeError("Scraper checkpoint resume state is invalid; refusing to restart")
+    if checkpoint and state.get("scope_key") != scope_key:
+        raise RuntimeError("Scraper checkpoint campaign/keyword scope mismatch")
     top_level_matches = list(checkpoint.get("comments", [])) if checkpoint else []
     page_summaries = list(state.get("page_summaries", []))
     reply_parent_jobs = list(state.get("reply_parent_jobs", []))
@@ -574,7 +577,7 @@ def collect_campaign_with_filter_ignorelist(
                 "parent_comment_id": None,
                 "text": comment_text,
                 "normalized": normalized,
-                "raw_record": source_record,
+                "raw_record": safe_source_payload(source_record),
             })
 
         reply_count = normalized.get("reply_count")
