@@ -135,17 +135,17 @@ def collect_parent_replies(
 
                 if str(normalized.get("comment_id") or "") not in IGNORE_IDS:
                     matches.append({
-                    "event_sequence": event_sequence,
-                    "page_number": parent_page_number,
-                    "source_type": "reply",
-                    "reply_page_number": reply_page_number,
-                    "record_index": record_index,
-                    "matched_keywords": matched_keywords,
-                    "comment_id": normalized.get("comment_id"),
-                    "parent_comment_id": parent_comment_id,
-                    "text": comment_text,
-                    "normalized": normalized,
-                    "raw_record": source_record,
+                        "event_sequence": event_sequence,
+                        "page_number": parent_page_number,
+                        "source_type": "reply",
+                        "reply_page_number": reply_page_number,
+                        "record_index": record_index,
+                        "matched_keywords": matched_keywords,
+                        "comment_id": normalized.get("comment_id"),
+                        "parent_comment_id": parent_comment_id,
+                        "text": comment_text,
+                        "normalized": normalized,
+                        "raw_record": source_record,
                     })
 
             has_more = parse_has_more(batch.get("has_more", 0))
@@ -386,8 +386,8 @@ def main() -> int:
 
     output_path = OUTPUT_DIR / (
         "campaign_" + VIDEO_ID + "_with_replies_"
-        + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        + ".json"
+        + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        + "_" + uuid.uuid4().hex[:8] + ".json"
     )
     temporary_path = output_path.with_suffix(".json.tmp")
     temporary_path.write_text(
