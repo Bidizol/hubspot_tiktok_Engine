@@ -564,10 +564,6 @@ def run(args) -> int:
                 output_file, actual_comment_count = persist_campaign_json(
                     filtered_result, campaign, video_id, target_count
                 )
-                # The JSON is durable; remove its temporary raw checkpoint before
-                # changing the campaign status so a crash cannot reuse stale data.
-                engine.clear_raw_collection_checkpoint(video_id)
-
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
                     (campaign["campaign_id"],),
@@ -587,6 +583,8 @@ def run(args) -> int:
                     scraped_comment_count=raw_retained,
                     output_file=output_file,
                 )
+                # Remove the checkpoint only after both JSON and campaign status are durable.
+                engine.clear_raw_collection_checkpoint(video_id)
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
                     f"status={final_status} raw_records_collected={raw_retained} "
