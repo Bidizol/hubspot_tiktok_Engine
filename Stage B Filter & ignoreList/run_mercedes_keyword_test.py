@@ -664,6 +664,12 @@ def _main_locked(run_id: str) -> int:
 
     def checkpoint_page(batch_info: dict) -> None:
         record_page(batch_info, top_level_matches, page_summaries)
+        if batch_info.get("page_truncated"):
+            logging.warning(
+                "Page reached the configured comment cap; keeping the previous "
+                "durable checkpoint instead of saving a partial page."
+            )
+            return
         save_checkpoint(paginator_state=batch_info["resume_state"])
 
     result = paginator.run(
