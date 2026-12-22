@@ -70,7 +70,7 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         self.assertEqual(migrate(self.db, apply=True), 0)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             row = conn.execute(
                 "SELECT campaign_id, total_comments_count FROM campaigns_sync"
             ).fetchone()
@@ -95,6 +95,12 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
             ).fetchone())
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_sync_state_v2'"
+            ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_scopes'"
+            ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
             ).fetchone())
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         finally:
