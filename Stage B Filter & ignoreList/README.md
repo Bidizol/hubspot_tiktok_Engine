@@ -146,3 +146,19 @@ rm test_output/ignore_list_7721630935023635732_william_last_krm.json
 
 Do not delete the Galaxy S26 Ultra Ignore List. Do not run this experiment
 against production data or treat its output as production leads.
+
+
+## Reply count and reported-total diagnostics
+
+For each parent comment, the runner records three independent values where
+available: the parent's normalized `reply_count`, the reply endpoint's
+highest valid reported `total`, and the number of reply records actually
+received across all fetched pages. The run JSON includes their differences and
+per-parent mismatch reasons, plus aggregate counts.
+
+These comparisons are diagnostic only. TikTok counts can change during a
+scrape or disagree with the records returned by the endpoint. A count mismatch
+does not by itself mark collection incomplete or block the Ignore List update.
+Pagination errors, malformed records, and failed reply jobs continue to govern
+collection completeness. The diagnostics count all received reply records,
+not only keyword matches.
