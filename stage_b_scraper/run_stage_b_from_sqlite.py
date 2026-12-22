@@ -641,7 +641,7 @@ def collect_campaign_with_filter_ignorelist(
                     "malformed_rejected": int(result.metadata.malformed_rejected),
                     "consecutive_empty_batches": 0,
                     "pages_without_new_comments": 0,
-                    "reported_total_high_water": getattr(result.metadata, "reported_total_high_water", None),
+                    "reported_total_high_water": (saved_paginator_state or {}).get("reported_total_high_water"),
                 },
                 top_complete=True,
             )
