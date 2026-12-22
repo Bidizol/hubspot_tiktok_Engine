@@ -283,3 +283,39 @@ different filesystems.
 
 Regression coverage is in `tests/test_video_run_lock.py`; tests use temporary
 local files and do not contact TikTok.
+
+
+## Regression test suite
+
+Priority 10 adds cross-component tests in
+`tests/test_pipeline_regressions.py`. These verify that a top-level resource
+limit, unfinished reply work, malformed data, or any other incomplete
+collection prevents Ignore List finalization. They also exercise recovery from
+a valid finalizing checkpoint and verify that an invalid finalizing checkpoint
+cannot advance the Ignore List.
+
+The reply pagination tests additionally cover the hard reply-parent queue
+capacity boundary. The suite now covers:
+
+- Reply pagination terminal conditions and invalid cursor handling.
+- Top-level reported-total high-water behavior and checkpoint resume.
+- Malformed-record quarantine, credential scrubbing, and completion gating.
+- Reply API application-level retry limits and shared retry-budget exhaustion.
+- Reply-count mismatch diagnostics.
+- Exclusive per-video run locking and safe lock ownership.
+- SQLite Ignore List migration, scope isolation, and atomic/idempotent merges.
+- Checkpoint validation, atomic persistence, and finalization recovery.
+- Reply queue capacity, run-deadline deferral, and cross-component completion
+  rules.
+
+Run the local regression suite from this directory with:
+
+```bash
+python3 -m pytest -q tests/
+```
+
+The tests are designed to use local fixtures, temporary files, and fake
+transports. They must not make live TikTok requests or access production
+Supabase, HubSpot, Stage A, Stage C, or production databases. Test execution is
+intentionally deferred until the planned implementation priorities are
+complete.
