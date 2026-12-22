@@ -85,7 +85,19 @@ def reconcile(conn: sqlite3.Connection, sb: Any) -> dict[str, int]:
                 and bool(remote_processed)
                 and bool(remote_id)
             )
-            local_status = "created" if verified_created else remote_status
+            if remote_status == "created" and not verified_created:
+                raise RuntimeError(
+                    "Supabase marks a lead created but processed_at or hubspot_deal_id is missing"
+                )
+
+            # Supabase uses "created"; the local SQLite CHECK constraint uses
+            # "completed" for the same terminal deal outcome.
+            local_status = "completed" if verified_created else remote_status
+            allowed_local_statuses = {"pending", "processing", "completed", "retry", "failed"}
+            if local_status not in allowed_local_statuses:
+                raise RuntimeError(
+                    f"Unsupported Supabase deal_status for local SQLite: {remote_status!r}"
+                )
             local_deal_id = str(remote_id) if verified_created else None
             error = remote.get("last_error") or remote.get("error_message")
             conn.execute(
