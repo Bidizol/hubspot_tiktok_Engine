@@ -464,6 +464,10 @@ def run(args) -> int:
                         str(stage_c_script),
                         "--campaign-id",
                         str(campaign["campaign_id"]),
+                        "--db",
+                        str(db_path),
+                        "--content-dir",
+                        str(CONTENT_DIR),
                     ]
                     print(
                         f"Stage C starting immediately after Stage B: "
