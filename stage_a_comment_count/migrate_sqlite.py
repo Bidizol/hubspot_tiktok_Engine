@@ -87,19 +87,23 @@ CREATE TABLE IF NOT EXISTS comment_leads (
 """
 CREATE_IGNORE_LIST_SQL = """
 CREATE TABLE IF NOT EXISTS ignore_list_scopes (
+    portal_id TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
     keyword_json TEXT NOT NULL,
     updated_at_utc TEXT,
-    PRIMARY KEY (video_id, keyword_json)
+    PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json)
 );
 CREATE TABLE IF NOT EXISTS ignore_list_comment_ids (
+    portal_id TEXT NOT NULL,
+    campaign_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
     keyword_json TEXT NOT NULL,
     comment_id TEXT NOT NULL CHECK (length(comment_id) > 0),
     first_seen_at_utc TEXT NOT NULL,
-    PRIMARY KEY (video_id, keyword_json, comment_id),
-    FOREIGN KEY (video_id, keyword_json)
-        REFERENCES ignore_list_scopes(video_id, keyword_json)
+    PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json, comment_id),
+    FOREIGN KEY (portal_id, campaign_id, video_id, keyword_json)
+        REFERENCES ignore_list_scopes(portal_id, campaign_id, video_id, keyword_json)
         ON DELETE CASCADE
 );
 """
@@ -134,7 +138,7 @@ def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
     grouped: dict[tuple[str, str], tuple[list[str], set[str]]] = {}
     rows = conn.execute(
         """
-        SELECT cs.url, cs.keywords, cl.tiktok_comment_id
+        SELECT cs.portal_id, cs.campaign_id, cs.url, cs.keywords, cl.tiktok_comment_id
           FROM comment_leads AS cl
           JOIN campaigns_sync AS cs ON cs.campaign_id = cl.campaign_id
          WHERE cl.tiktok_comment_id IS NOT NULL
@@ -153,16 +157,20 @@ def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
         keyword_json = json.dumps(
             keywords, ensure_ascii=False, separators=(",", ":")
         )
-        key = (video_id, keyword_json)
+        portal_id = str(row["portal_id"] or "").strip()
+        campaign_id = str(row["campaign_id"] or "").strip()
+        if not portal_id or not campaign_id:
+            continue
+        key = (portal_id, campaign_id, video_id, keyword_json)
         if key not in grouped:
             grouped[key] = (keywords, set())
         grouped[key][1].add(str(row["tiktok_comment_id"]).strip())
 
     now = datetime.now(timezone.utc).isoformat()
     inserted = 0
-    for (video_id, _keyword_json), (keywords, ids) in grouped.items():
+    for (portal_id, campaign_id, video_id, _keyword_json), (keywords, ids) in grouped.items():
         inserted += record_processed_comment_ids(
-            conn, video_id, keywords, ids, now_utc=now
+            conn, portal_id, campaign_id, video_id, keywords, ids, now_utc=now
         )
     return inserted
 
@@ -266,10 +274,10 @@ def migrate(db_path: Path, apply: bool = False) -> int:
             if ignore_ids_exists else set()
         )
         missing_ignore_scope = sorted(
-            {"video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns
+            {"portal_id", "campaign_id", "video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns
         ) if ignore_scopes_exists else []
         missing_ignore_ids = sorted(
-            {"video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns
+            {"portal_id", "campaign_id", "video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns
         ) if ignore_ids_exists else []
         print("Ignore List tables: " + ("already exist" if ignore_scopes_exists and ignore_ids_exists else "will be created"))
         if missing_ignore_scope:
@@ -306,9 +314,9 @@ def migrate(db_path: Path, apply: bool = False) -> int:
             ignore_id_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_comment_ids)")
             }
-            if {"video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns:
+            if {"portal_id", "campaign_id", "video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns:
                 raise RuntimeError("ignore_list_scopes schema is incomplete")
-            if {"video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns:
+            if {"portal_id", "campaign_id", "video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns:
                 raise RuntimeError("ignore_list_comment_ids schema is incomplete")
             content_state_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
