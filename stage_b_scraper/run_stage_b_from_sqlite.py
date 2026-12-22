@@ -138,7 +138,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
     """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
-        "campaign_id", "portal_id", "name", "url", "keywords", "status", "deleted_at",
+        "campaign_id", "portal_id", "name", "url", "keywords", "expire_date", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
