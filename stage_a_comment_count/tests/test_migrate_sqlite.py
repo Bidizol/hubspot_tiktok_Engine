@@ -147,7 +147,7 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         self.assertEqual(migrate(self.db, apply=True), 0)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM campaigns_sync").fetchone()[0], 1)
         finally:
             conn.close()
