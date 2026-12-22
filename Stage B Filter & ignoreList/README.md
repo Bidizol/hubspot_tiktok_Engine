@@ -195,6 +195,42 @@ a migration backup. A malformed legacy file causes a hard failure; the runner
 does not fall back to an empty list. SQLite stores no comment text and is
 scoped by both video and keyword list.
 
+## Checkpoint and resume
+
+The runner writes an atomic checkpoint to
+`test_output/run_checkpoint_7721630935023635732.json`. It is scoped to the
+fixed video ID and exact keyword list; a corrupt or wrong-scope checkpoint
+causes a hard stop rather than silently starting over.
+
+Top-level progress is saved after each fully processed API page. The
+checkpoint contains the next cursor, cursor history, pagination counters,
+reported-total high-water mark, matched top-level records, and reply-parent
+jobs discovered so far. The paginator restores these values on restart, so
+already checkpointed pages are not fetched again.
+
+Reply collection starts only after top-level pagination completes. Each
+completed parent-reply result is saved before moving on. On restart, completed
+reply jobs are reused and failed jobs are retried. If top-level pagination is
+incomplete, reply jobs remain queued until a later resume completes that scan.
+
+Checkpoint writes use a temporary file, file and directory fsync, and atomic
+replacement. The checkpoint file is owner-readable/writable only. A process
+crash during an in-flight page or parent-reply request may cause that unit of
+work to be fetched again; only completed page boundaries and completed parent
+jobs are treated as durable.
+
+The checkpoint is removed only after the output file is written and the
+Ignore List transaction succeeds for a fully complete collection. Incomplete
+runs keep the checkpoint and do not advance the Ignore List. Do not delete the
+checkpoint while a run is active. To deliberately discard saved progress,
+stop the runner, verify no process is running, then remove only the
+checkpoint file; the Ignore List database and timestamped output files are
+separate.
+
+Regression coverage is in `tests/test_run_checkpoint.py` and the paginator
+resume test in `tests/test_top_level_completion.py`. These tests use local
+temporary files and fake API responses; they do not contact TikTok.
+
 ## Per-video run lock
 
 Before reading the persistent Ignore List or starting any TikTok requests, the
