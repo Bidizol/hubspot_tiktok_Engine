@@ -152,6 +152,12 @@ class StageCTest(unittest.TestCase):
                 """
             ).fetchall()
             self.assertEqual(len(rows), 2)
+            processed_ids = {
+                row[0] for row in conn.execute(
+                    "SELECT comment_id FROM ignore_list_comment_ids"
+                ).fetchall()
+            }
+            self.assertEqual(processed_ids, {"comment-1", "comment-2"})
             first = next(row for row in rows if row["tiktok_comment_id"] == "comment-1")
             self.assertEqual(first["matched_keyword"], "nike")
             self.assertEqual(first["sync_status"], "pending")
