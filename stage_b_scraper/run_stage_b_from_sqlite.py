@@ -993,12 +993,19 @@ def run(args) -> int:
                     ]
                     stage_c_env = os.environ.copy()
                     stage_c_env["PIPELINE_LOCK_HELD"] = "1"
-                    stage_c_result = subprocess.run(
-                        stage_c_command, cwd=str(ROOT), env=stage_c_env, check=False,
-                    )
-                    if stage_c_result.returncode:
+                    try:
+                        stage_c_result = subprocess.run(
+                            stage_c_command, cwd=str(ROOT), env=stage_c_env, check=False,
+                        )
+                        if stage_c_result.returncode:
+                            stage_c_failures += 1
+                            print(f"Stage C FAILED: campaign={campaign['campaign_id']} exit_code={stage_c_result.returncode}")
+                    except OSError as stage_c_error:
                         stage_c_failures += 1
-                        print(f"Stage C FAILED: campaign={campaign['campaign_id']} exit_code={stage_c_result.returncode}")
+                        print(
+                            f"Stage C could not start: campaign={campaign['campaign_id']} "
+                            f"error={type(stage_c_error).__name__}: {stage_c_error}"
+                        )
             except Exception as error:
                 failures += 1
                 message = f"{type(error).__name__}: {str(error)[:850]}"
