@@ -168,6 +168,8 @@ def collect_parent_replies(
     seen_cursors = {cursor}
     pages_requested = 0
     records_received = 0
+    missing_comment_ids = 0
+    malformed_records: list[dict] = []
     max_reported_total: int | None = None
     matches: list[dict] = []
 
@@ -199,7 +201,31 @@ def collect_parent_replies(
             records_received += len(records)
             for record_index, source_record in enumerate(records):
                 if not isinstance(source_record, dict):
+                    malformed_records.append({
+                        "reply_page_number": reply_page_number,
+                        "record_index": record_index,
+                        "reason": "comment_record_not_object",
+                        "record": safe_source_payload(source_record),
+                    })
                     continue
+                if not adapter.is_comment_record(source_record):
+                    malformed_records.append({
+                        "reply_page_number": reply_page_number,
+                        "record_index": record_index,
+                        "reason": "unrecognized_comment_schema",
+                        "record": safe_source_payload(source_record),
+                    })
+                    continue
+                if not adapter.has_minimum_content(source_record):
+                    malformed_records.append({
+                        "reply_page_number": reply_page_number,
+                        "record_index": record_index,
+                        "reason": "comment_text_missing_or_invalid",
+                        "record": safe_source_payload(source_record),
+                    })
+                    continue
+                if not adapter.has_comment_id(source_record):
+                    missing_comment_ids += 1
 
                 raw_text = source_record.get("text")
                 comment_text = (
@@ -248,6 +274,8 @@ def collect_parent_replies(
                     "records_received": records_received,
                     "reported_total": max_reported_total,
                     "final_cursor": cursor,
+                    "missing_comment_ids": missing_comment_ids,
+                    "malformed_records": malformed_records,
                     "outcome": "COMPLETE",
                     "matches": matches,
                     "error": None,
@@ -273,6 +301,8 @@ def collect_parent_replies(
             "records_received": records_received,
             "reported_total": max_reported_total,
             "final_cursor": cursor,
+            "missing_comment_ids": missing_comment_ids,
+            "malformed_records": malformed_records,
             "outcome": "FAILED",
             "matches": matches,
             "error": f"{type(error).__name__}: {error}",
@@ -459,6 +489,24 @@ def main() -> int:
         for reply_result in reply_results
         for match in reply_result["matches"]
     ]
+    reply_malformed_records = [
+        {
+            "parent_comment_id": item["parent_comment_id"],
+            "event_sequence": item["event_sequence"],
+            **malformed,
+        }
+        for item in reply_results
+        for malformed in item.get("malformed_records", [])
+    ]
+    for malformed in reply_malformed_records:
+        try:
+            append_quarantine_record(
+                quarantine_path, video_id=VIDEO_ID, source_type="reply",
+                record=malformed["record"], reason=malformed["reason"],
+            )
+            malformed_quarantined += 1
+        except Exception:
+            logging.exception("Failed to quarantine malformed reply record")
     reply_errors = [
         {
             "parent_comment_id": item["parent_comment_id"],
@@ -507,8 +555,10 @@ def main() -> int:
         item["records_received"] for item in reply_results
     )
     pagination_complete = result.outcome == PaginatorOutcome.COMPLETE
-    malformed_rejected = result.metadata.malformed_rejected
-    missing_comment_ids = result.metadata.missing_comment_ids
+    malformed_rejected = result.metadata.malformed_rejected + len(reply_malformed_records)
+    missing_comment_ids = result.metadata.missing_comment_ids + sum(
+        item.get("missing_comment_ids", 0) for item in reply_results
+    )
     if malformed_quarantined != malformed_rejected:
         logging.error(
             "Malformed quarantine count mismatch: rejected=%d quarantined=%d",
@@ -548,6 +598,7 @@ def main() -> int:
             "integrity_complete": top_level_integrity_complete,
             "malformed_records_rejected": malformed_rejected,
             "malformed_records_quarantined": malformed_quarantined,
+            "malformed_reply_records_rejected": len(reply_malformed_records),
             "missing_comment_ids": missing_comment_ids,
             "quarantine_file": str(quarantine_path) if malformed_quarantined else None,
         },
@@ -564,6 +615,7 @@ def main() -> int:
         "top_level_matching_records_seen": len(top_level_matches),
         "reply_matching_records_seen": len(reply_matches),
         "matching_records_seen": len(all_matches),
+        "reply_malformed_records": len(reply_malformed_records),
         "ignore_list_ids_loaded": len(ignored_ids_before_run),
         "existing_matching_records_ignored": existing_matches_ignored,
         "new_matching_records_retained": len(new_matches),
