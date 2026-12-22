@@ -23,6 +23,7 @@ import config
 from comment_paginator import CommentPaginator, PaginatorOutcome
 from comment_schema import safe_source_payload
 from ignore_list_store import IgnoreListStore
+from run_checkpoint import RunCheckpoint
 from http_transport import HTTPTransport
 from platform_adapters import TikTokAdapter
 from token_manager import TokenManager
@@ -45,6 +46,7 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
 IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_{CAMPAIGN_SLUG}.json"
 IGNORE_LIST_DB_PATH = OUTPUT_DIR / "ignore_list.sqlite3"
+RUN_CHECKPOINT_PATH = OUTPUT_DIR / f"run_checkpoint_{VIDEO_ID}.json"
 RUN_LOCK_PATH = OUTPUT_DIR / f"run_{VIDEO_ID}.lock"
 
 
@@ -486,11 +488,71 @@ def _main_locked(run_id: str) -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
-    run_started = datetime.now(timezone.utc)
-    quarantine_path = QUARANTINE_DIR / (
-        "william_last_krm_malformed_" + run_started.strftime("%Y%m%dT%H%M%SZ") + ".jsonl"
+    checkpoint_store = RunCheckpoint(
+        path=RUN_CHECKPOINT_PATH,
+        video_id=VIDEO_ID,
+        keywords=KEYWORDS,
     )
-    malformed_quarantined = 0
+    checkpoint = checkpoint_store.load()
+    if checkpoint is None:
+        run_started = datetime.now(timezone.utc)
+        quarantine_path = QUARANTINE_DIR / (
+            "william_last_krm_malformed_" + run_started.strftime("%Y%m%dT%H%M%SZ") + ".jsonl"
+        )
+        checkpoint = {
+            "status": "top_level",
+            "started_at_utc": run_started.isoformat(),
+            "quarantine_file": str(quarantine_path),
+            "malformed_quarantined": 0,
+            "top_level_matches": [],
+            "page_summaries": [],
+            "reply_parent_jobs": [],
+            "reply_parent_missing_id": [],
+            "completed_reply_results": [],
+            "event_sequence": 0,
+            "paginator_state": None,
+            "top_level_complete": False,
+        }
+        checkpoint_store.save(checkpoint)
+        logging.info("Created new run checkpoint: %s", RUN_CHECKPOINT_PATH)
+    else:
+        logging.warning(
+            "Resuming saved run checkpoint: status=%s top_level_complete=%s "
+            "saved_top_level_matches=%d saved_reply_results=%d",
+            checkpoint.get("status"),
+            checkpoint.get("top_level_complete"),
+            len(checkpoint["top_level_matches"]),
+            len(checkpoint["completed_reply_results"]),
+        )
+
+    quarantine_path = Path(checkpoint["quarantine_file"])
+    malformed_quarantined = int(checkpoint.get("malformed_quarantined", 0))
+    top_level_matches = list(checkpoint["top_level_matches"])
+    page_summaries = list(checkpoint.get("page_summaries", []))
+    reply_parent_jobs = list(checkpoint["reply_parent_jobs"])
+    reply_parent_missing_id = list(checkpoint.get("reply_parent_missing_id", []))
+    reply_results = list(checkpoint["completed_reply_results"])
+    event_sequence = int(checkpoint.get("event_sequence", 0))
+    started_at = checkpoint["started_at_utc"]
+
+    def save_checkpoint(*, paginator_state=None, top_level_complete=None):
+        if paginator_state is not None:
+            checkpoint["paginator_state"] = paginator_state
+        if top_level_complete is not None:
+            checkpoint["top_level_complete"] = bool(top_level_complete)
+        checkpoint.update({
+            "status": "replies" if checkpoint.get("top_level_complete") else "top_level",
+            "started_at_utc": started_at,
+            "quarantine_file": str(quarantine_path),
+            "malformed_quarantined": malformed_quarantined,
+            "top_level_matches": top_level_matches,
+            "page_summaries": page_summaries,
+            "reply_parent_jobs": reply_parent_jobs,
+            "reply_parent_missing_id": reply_parent_missing_id,
+            "completed_reply_results": reply_results,
+            "event_sequence": event_sequence,
+        })
+        checkpoint_store.save(checkpoint)
 
     def quarantine_top_level_comment(record: object, reason: str) -> None:
         nonlocal malformed_quarantined
@@ -531,14 +593,9 @@ def _main_locked(run_id: str) -> int:
         elapsed_timeout_seconds=900,
     )
 
-    top_level_matches: list[dict] = []
-    page_summaries: list[dict] = []
     reply_futures = []
-    reply_parent_missing_id: list[dict] = []
-    event_sequence = 0
-    started_at = datetime.now(timezone.utc).isoformat()
 
-    def inspect_top_level_comment(source_record: dict, reply_pool) -> bool:
+    def inspect_top_level_comment(source_record: dict) -> bool:
         nonlocal event_sequence
         event_sequence += 1
         current_sequence = event_sequence
@@ -574,17 +631,14 @@ def _main_locked(run_id: str) -> int:
         if isinstance(reply_count, int) and reply_count > 0:
             parent_id = normalized.get("comment_id")
             if parent_id:
-                # Submit immediately. Reply workers run while the main
-                # paginator fetches and processes subsequent top-level pages.
-                reply_futures.append(reply_pool.submit(
-                    collect_parent_replies,
-                    adapter=adapter,
-                    token_manager=token_manager,
-                    parent_comment_id=parent_id,
-                    event_sequence=current_sequence,
-                    parent_page_number=page_number,
-                    expected_reply_count=reply_count,
-                ))
+                # Queue the parent durably; reply requests start after top-level
+                # pagination so a page checkpoint never races reply workers.
+                reply_parent_jobs.append({
+                    "event_sequence": current_sequence,
+                    "parent_comment_id": parent_id,
+                    "parent_page_number": page_number,
+                    "expected_reply_count": reply_count,
+                })
             else:
                 reply_parent_missing_id.append({
                     "event_sequence": current_sequence,
@@ -601,27 +655,57 @@ def _main_locked(run_id: str) -> int:
         REPLY_WORKERS,
     )
 
-    # The top-level paginator remains sequential and retains its existing
-    # cursor/terminal safeguards. A small reply pool overlaps independent
-    # parent reply streams with top-level page fetching.
+    # Resume from the last durable page boundary. Replies are queued during
+    # top-level pagination, then collected and checkpointed parent-by-parent.
+    saved_paginator_state = checkpoint.get("paginator_state")
+    initial_cursor = (
+        int(saved_paginator_state["cursor"])
+        if isinstance(saved_paginator_state, dict) else 0
+    )
+
+    def checkpoint_page(batch_info: dict) -> None:
+        record_page(batch_info, top_level_matches, page_summaries)
+        save_checkpoint(paginator_state=batch_info["resume_state"])
+
+    result = paginator.run(
+        initial_cursor=initial_cursor,
+        mstoken=token_manager.get_token,
+        on_comment=inspect_top_level_comment,
+        on_batch=checkpoint_page,
+        on_malformed_comment=quarantine_top_level_comment,
+        resume_state=saved_paginator_state,
+    )
+    if result.outcome == PaginatorOutcome.COMPLETE:
+        save_checkpoint(top_level_complete=True)
+
+    completed_reply_sequences = {
+        item.get("event_sequence") for item in reply_results
+    }
+    pending_reply_jobs = [
+        item for item in reply_parent_jobs
+        if item["event_sequence"] not in completed_reply_sequences
+    ]
+
     with ThreadPoolExecutor(
         max_workers=REPLY_WORKERS,
         thread_name_prefix="reply-worker",
     ) as reply_pool:
-        result = paginator.run(
-            initial_cursor=0,
-            mstoken=token_manager.get_token,
-            on_comment=lambda record: inspect_top_level_comment(record, reply_pool),
-            on_batch=lambda batch_info: record_page(
-                batch_info, top_level_matches, page_summaries
-            ),
-            on_malformed_comment=quarantine_top_level_comment,
-        )
-
-        reply_results = [
-            future.result()
-            for future in as_completed(reply_futures)
-        ]
+        future_to_job = {
+            reply_pool.submit(
+                collect_parent_replies,
+                adapter=adapter,
+                token_manager=token_manager,
+                parent_comment_id=job["parent_comment_id"],
+                event_sequence=job["event_sequence"],
+                parent_page_number=job["parent_page_number"],
+                expected_reply_count=job.get("expected_reply_count"),
+            ): job
+            for job in pending_reply_jobs
+        }
+        for future in as_completed(future_to_job):
+            reply_result = future.result()
+            reply_results.append(reply_result)
+            save_checkpoint()
 
     reply_matches = [
         match
