@@ -886,6 +886,21 @@ def _main_locked(run_id: str) -> int:
         for item in reply_results
         if item["error"]
     ]
+    completed_reply_sequences = {
+        item.get("event_sequence") for item in reply_results
+        if item.get("outcome") == "COMPLETE"
+    }
+    errored_reply_sequences = {
+        item.get("event_sequence") for item in reply_errors
+    }
+    for job in reply_parent_jobs:
+        sequence = job["event_sequence"]
+        if sequence not in completed_reply_sequences and sequence not in errored_reply_sequences:
+            reply_errors.append({
+                "parent_comment_id": job["parent_comment_id"],
+                "event_sequence": sequence,
+                "error": "reply_job_not_completed_within_run_budget",
+            })
 
     for item in reply_parent_missing_id:
         reply_errors.append({
