@@ -409,6 +409,7 @@ def _stage_c_comment(match: dict, video_id: str) -> dict:
     normalized.update({
         "video_id": str(video_id),
         "comment_id": match.get("comment_id"),
+        "parent_comment_id": match.get("parent_comment_id"),
         "text": match["text"],
         "matched_keywords": list(match["matched_keywords"]),
         "source_type": match["source_type"],
