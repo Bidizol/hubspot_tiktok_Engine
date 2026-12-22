@@ -215,13 +215,13 @@ def collect_parent_replies(
 def main() -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    ignored_ids_before_run = load_ignore_ids()
-    logging.info("Persistent Ignore List loaded: %d IDs", len(ignored_ids_before_run))
 
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    ignored_ids_before_run = load_ignore_ids()
+    logging.info("Persistent Ignore List loaded: %d IDs", len(ignored_ids_before_run))
 
     transport = HTTPTransport(
         connect_timeout=config.HTTP_CONNECT_TIMEOUT_SECONDS,
@@ -428,8 +428,8 @@ def main() -> int:
             "matching_replies_retained": len(reply_matches),
             "errors": reply_errors,
         },
-        "top_level_matches_retained": len(top_level_matches),
-        "reply_matches_retained": len(reply_matches),
+        "top_level_matching_records_seen": len(top_level_matches),
+        "reply_matching_records_seen": len(reply_matches),
         "matching_records_seen": len(all_matches),
         "ignore_list_ids_loaded": len(ignored_ids_before_run),
         "existing_matching_records_ignored": existing_matches_ignored,
