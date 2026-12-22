@@ -292,6 +292,8 @@ def process_campaign(
         if video_id:
             record_processed_comment_ids(
                 conn,
+                campaign["portal_id"],
+                campaign["campaign_id"],
                 video_id,
                 keywords,
                 (comment.get("comment_id") for comment, _found, _external_id in matched),
