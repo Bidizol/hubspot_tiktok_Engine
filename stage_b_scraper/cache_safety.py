@@ -291,6 +291,14 @@ def _validate_payload(data: Any, video_id: str, worker_id: int) -> Tuple[bool, s
         return False, "checkpoint_seen_id_invalid"
     if not isinstance(data.get("is_complete", False), bool):
         return False, "invalid_completion_flag"
+    resume_state = data.get("resume_state")
+    if resume_state is not None:
+        if (
+            not isinstance(resume_state, dict)
+            or str(resume_state.get("video_id", "")) != str(video_id)
+            or resume_state.get("cursor") != cursor
+        ):
+            return False, "invalid_checkpoint_resume_state"
     if data.get("schema_version") == SCHEMA_VERSION:
         expected = data.get("integrity_sha256")
         if not isinstance(expected, str) or expected != _checksum(data):
@@ -318,7 +326,8 @@ def is_cache_corrupted(cache_data: dict) -> bool:
 def _build_cache_data(worker_id: int, video_id: str, comments: list, seen_cids: set,
                       batch_number: int, cursor: int, is_final: bool = False,
                       completion_state: Optional[str] = None, stop_reason: Optional[str] = None,
-                      run_id: Optional[str] = None) -> dict:
+                      run_id: Optional[str] = None,
+                      resume_state: Optional[dict] = None) -> dict:
     if not isinstance(comments, list):
         raise TypeError("comments must be a list; refusing to replace checkpoint")
     if not isinstance(is_final, bool):
@@ -353,6 +362,10 @@ def _build_cache_data(worker_id: int, video_id: str, comments: list, seen_cids: 
         "seen_cids": ids,
         "comments": comments,
     }
+    if resume_state is not None:
+        if not isinstance(resume_state, dict):
+            raise TypeError("resume_state must be an object or None")
+        payload["resume_state"] = resume_state
     payload["integrity_sha256"] = _checksum(payload)
     return payload
 
