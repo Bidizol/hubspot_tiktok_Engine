@@ -2,6 +2,37 @@
 
 Python 3.10+ scraper with bounded pagination, resumable per-video checkpoints, normalized comment records, and run-scoped JSON/CSV exports.
 
+## HubSpot campaign pipeline mode
+
+The production wrapper `run_stage_b_from_sqlite.py` reads campaign identity, TikTok URL, keywords, status and public comment count from the shared `campaigns_sync` table. It processes only active, non-deleted, non-removed campaigns in pending/failed scrape state.
+
+For each campaign, production Stage B:
+
+1. Collects top-level comments and replies using raw/no-same-run-deduplication mode.
+2. Applies the shared whole-word/phrase keyword matcher used by Stage C.
+3. Excludes IDs already recorded in the SQLite Ignore List for the exact video/keyword scope.
+4. Preserves duplicate matching records received within the same run.
+5. Writes only new matching records to `Content/<portal_id>/<CampaignName>.json`.
+
+The Ignore List is stored in the same database as campaign metadata:
+- `ignore_list_scopes`
+- `ignore_list_comment_ids`
+
+Stage B reads these tables but does not advance them. Stage C inserts the matching TikTok comment IDs in the same SQLite transaction that records the corresponding local leads. If Stage C fails, the IDs are not marked processed and the campaign JSON remains available for Stage C retry.
+
+Apply central SQLite schema migration v3 before using the integrated runner:
+
+```bash
+python3 stage_a_comment_count/migrate_sqlite.py --db stage_a_comment_count/tiktok_metrics.db
+python3 stage_a_comment_count/migrate_sqlite.py --db stage_a_comment_count/tiktok_metrics.db --apply
+```
+
+The first command is plan-only. Back up and review the database before applying the migration. Runtime stages do not perform schema DDL.
+
+Raw collection checkpoints are isolated under `stage_b_scraper/cache_raw_collection/`, scoped by campaign, video, keyword list and public-count target. Top-level pages are checkpointed atomically and can resume after interruption. Reply results are committed to the checkpoint only after all reply parents complete; if reply collection fails or is interrupted, Stage B replays the reply stage from the durable top-level checkpoint. After the filtered campaign JSON is written, the temporary raw checkpoint is removed. It is not a permanent comment archive.
+
+Keyword filtering and Ignore List exclusion occur after TikTok collection. They reduce retained JSON and repeated Stage C work, but do not reduce TikTok API page requests. Safe incremental early stopping is a separate follow-up and must not be enabled until pagination order has been verified.
+
 ## Current output
 
 Each invocation of the versioned scraper entry point creates a unique directory:
