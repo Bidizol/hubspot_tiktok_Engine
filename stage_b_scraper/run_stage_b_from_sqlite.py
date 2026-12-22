@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ignore_list_store import load_processed_comment_ids
+from incremental_pagination_diagnostics import evaluate_incremental_pagination_order
 from keyword_matching import matching_keywords, parse_keywords
 
 STAGE_B_DIR = ROOT / "stage_b_scraper"
@@ -257,6 +258,49 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
         ),
     )
     conn.commit()
+
+
+def persist_incremental_pagination_report(
+    campaign,
+    video_id: str,
+    run_id: str,
+    target_public_count: int,
+    diagnostic: dict,
+) -> str:
+    """Persist aggregate ordering evidence only; never store comment content or IDs."""
+    report_dir = STAGE_B_DIR / "incremental_pagination_reports"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    filename = (
+        f"{safe_path_component(campaign['portal_id'], 'portal_id')}_"
+        f"{safe_path_component(campaign['campaign_id'], 'campaign_id')}_"
+        f"{safe_path_component(run_id, 'run_id')}.json"
+    )
+    destination = report_dir / filename
+    payload = {
+        "created_at_utc": now_utc(),
+        "run_id": run_id,
+        "portal_id": str(campaign["portal_id"]),
+        "campaign_id": str(campaign["campaign_id"]),
+        "video_id": str(video_id),
+        "target_public_count": int(target_public_count),
+        "diagnostic": diagnostic,
+    }
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{filename}.", suffix=".tmp", dir=str(report_dir)
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+            stream.write("\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, destination)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+    return str(destination)
 
 
 def persist_campaign_json(source_payload: dict | str | Path, campaign, video_id: str,
@@ -554,8 +598,27 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
+                raw_comments = video_result.get("comments") or []
+                incremental_diagnostic = evaluate_incremental_pagination_order(
+                    raw_comments,
+                    int(video_result.get("top_level_records_retained") or 0),
+                    keywords,
+                    ignored_ids,
+                )
+                incremental_report = persist_incremental_pagination_report(
+                    campaign, video_id, run_id, target_count, incremental_diagnostic
+                )
+                print(
+                    "Incremental pagination evidence: "
+                    f"observed_order={incremental_diagnostic['overall_observed_order']} "
+                    f"top_level={incremental_diagnostic['top_level']['status']} "
+                    f"reply_parents={incremental_diagnostic['reply_parent_groups']} "
+                    f"unsafe_reply_parents={incremental_diagnostic['reply_parents_with_new_matches_after_known']} "
+                    f"reply_parents_without_boundary={incremental_diagnostic['reply_parents_without_known_boundary']} "
+                    f"early_stop_enabled=False report={incremental_report}"
+                )
                 filtered_comments, filter_stats = filter_new_matching_comments(
-                    video_result.get("comments") or [], keywords, ignored_ids
+                    raw_comments, keywords, ignored_ids
                 )
                 filtered_result = dict(video_result)
                 filtered_result["comments"] = filtered_comments
