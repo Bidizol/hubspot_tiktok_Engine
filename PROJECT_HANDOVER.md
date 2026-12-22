@@ -38,7 +38,7 @@ The following must never be committed or removed during code deployment:
 - Production Stage B requires central SQLite schema v3. Review and back up the database before applying the migration.
 - Stage B must not advance Ignore List IDs. Stage C owns that write, atomically with local lead insertion.
 - Preserve the same-run duplicate behaviour; do not add in-run comment-ID deduplication.
-- Filtering is currently post-collection. Do not claim it reduces TikTok API requests; incremental early stopping remains separately gated.
+- Filtering is currently post-collection. Do not claim it reduces TikTok API requests. The incremental pagination diagnostic records only aggregate order evidence after complete collection; it never enables early stopping. Require at least three consecutive successful live runs across more than one video, including substantial reply activity, and inspect every report. Any unsafe or inconclusive report blocks early stopping. Repeated clean observations are not a TikTok ordering guarantee; require a separate design review and explicit approval before changing pagination.
 - Never overwrite valid campaign JSON on a failed scrape.
 - Public comment counts must sync even when no leads are found.
 - Keep tenant isolation through `portal_id` and campaign identity.
