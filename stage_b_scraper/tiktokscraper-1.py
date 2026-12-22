@@ -62,7 +62,7 @@ from errors.model import ScraperError, ErrorSeverity, ErrorOutcome
 
 
 
-from reply_paginator import collect_reply_pages
+from reply_paginator import MAX_REPLY_PAGES_PER_PARENT, collect_reply_pages
 from comment_paginator import (
 
     CommentPaginator,
@@ -112,6 +112,7 @@ from cache_safety import (
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 
 MAX_RETRIES = 3
+MAX_REPLY_PARENT_JOBS = 10_000
 
 from config import CACHE_DIR, MAX_COMMENTS as CONFIG_MAX_COMMENTS
 
@@ -1730,7 +1731,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                 reply_count = 0
 
             if reply_count > 0:
-                if len(parents) >= 10_000:
+                if len(parents) >= MAX_REPLY_PARENT_JOBS:
                     reply_queue_limit_reached = True
                     break
                 parents.append({
@@ -1756,7 +1757,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                 parent_comment_id=parent_id,
                 deadline_check=recovery_budget.check_deadline,
                 on_malformed=quarantine_malformed,
-                max_pages=500,
+                max_pages=MAX_REPLY_PAGES_PER_PARENT,
             )
             reply_pages += int(reply_result["pages_requested"])
             reply_malformed_records += int(reply_result["malformed_records"])
