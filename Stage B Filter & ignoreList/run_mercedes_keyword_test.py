@@ -509,6 +509,7 @@ def _main_locked(run_id: str) -> int:
             "reply_parent_jobs": [],
             "reply_parent_missing_id": [],
             "completed_reply_results": [],
+            "quarantined_reply_sequences": [],
             "event_sequence": 0,
             "paginator_state": None,
             "top_level_complete": False,
@@ -532,6 +533,7 @@ def _main_locked(run_id: str) -> int:
     reply_parent_jobs = list(checkpoint["reply_parent_jobs"])
     reply_parent_missing_id = list(checkpoint.get("reply_parent_missing_id", []))
     reply_results = list(checkpoint["completed_reply_results"])
+    quarantined_reply_sequences = set(checkpoint.get("quarantined_reply_sequences", []))
     event_sequence = int(checkpoint.get("event_sequence", 0))
     started_at = checkpoint["started_at_utc"]
 
@@ -550,6 +552,7 @@ def _main_locked(run_id: str) -> int:
             "reply_parent_jobs": reply_parent_jobs,
             "reply_parent_missing_id": reply_parent_missing_id,
             "completed_reply_results": reply_results,
+            "quarantined_reply_sequences": sorted(quarantined_reply_sequences),
             "event_sequence": event_sequence,
         })
         checkpoint_store.save(checkpoint)
@@ -736,15 +739,25 @@ def _main_locked(run_id: str) -> int:
         for item in reply_results
         for malformed in item.get("malformed_records", [])
     ]
-    for malformed in reply_malformed_records:
-        try:
-            append_quarantine_record(
-                quarantine_path, video_id=VIDEO_ID, source_type="reply",
-                record=malformed["record"], reason=malformed["reason"],
-            )
-            malformed_quarantined += 1
-        except Exception:
-            logging.exception("Failed to quarantine malformed reply record")
+    for reply_result in reply_results:
+        sequence = reply_result["event_sequence"]
+        if sequence in quarantined_reply_sequences:
+            continue
+        quarantine_succeeded = True
+        for malformed in reply_result.get("malformed_records", []):
+            try:
+                append_quarantine_record(
+                    quarantine_path, video_id=VIDEO_ID, source_type="reply",
+                    record=malformed["record"], reason=malformed["reason"],
+                )
+                malformed_quarantined += 1
+            except Exception:
+                quarantine_succeeded = False
+                logging.exception("Failed to quarantine malformed reply record")
+                break
+        if quarantine_succeeded and reply_result.get("malformed_records"):
+            quarantined_reply_sequences.add(sequence)
+            save_checkpoint()
     reply_errors = [
         {
             "parent_comment_id": item["parent_comment_id"],
