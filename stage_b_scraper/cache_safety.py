@@ -338,6 +338,12 @@ def _build_cache_data(worker_id: int, video_id: str, comments: list, seen_cids: 
         raise ValueError("cursor must be a non-negative 64-bit integer")
     if isinstance(batch_number, bool) or not isinstance(batch_number, int) or batch_number < 0:
         raise ValueError("batch_number must be a non-negative integer")
+    if resume_state is not None and (
+        not isinstance(resume_state, dict)
+        or str(resume_state.get("video_id", "")) != str(video_id)
+        or resume_state.get("cursor") != cursor
+    ):
+        raise ValueError("resume_state identity/cursor does not match checkpoint")
     ids = sorted({str(cid).strip() for cid in seen_cids if isinstance(cid, (str, int)) and not isinstance(cid, bool) and str(cid).strip()})
     complete = is_final
     state = completion_state or ("COMPLETE" if complete else "IN_PROGRESS")
