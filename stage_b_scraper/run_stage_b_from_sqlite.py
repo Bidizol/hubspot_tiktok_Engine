@@ -21,6 +21,12 @@ from urllib.parse import unquote, urlparse
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import load_processed_comment_ids
+from keyword_matching import matching_keywords, parse_keywords
+
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
@@ -127,7 +133,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
     """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
-        "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
+        "campaign_id", "portal_id", "name", "url", "keywords", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
@@ -139,11 +145,64 @@ def require_schema(conn: sqlite3.Connection) -> None:
             + ", ".join(missing)
             + ". Run stage_a_comment_count/migrate_sqlite.py --db <database> --apply first."
         )
+    required_ignore_tables = {"ignore_list_scopes", "ignore_list_comment_ids"}
+    existing_tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    missing_ignore_tables = sorted(required_ignore_tables - existing_tables)
+    if missing_ignore_tables:
+        raise RuntimeError(
+            "SQLite Ignore List schema is missing: " + ", ".join(missing_ignore_tables)
+            + ". Apply stage_a_comment_count/migrate_sqlite.py --apply (schema v3)."
+        )
+
+
+def filter_new_matching_comments(
+    comments: list[dict], keywords: list[str], ignored_ids: set[str]
+) -> tuple[list[dict], dict[str, int]]:
+    """Keep keyword matches not already processed; preserve duplicates in this run."""
+    if not keywords:
+        raise ValueError("Campaign has no valid configured keywords")
+    retained: list[dict] = []
+    matched_count = 0
+    ignored_count = 0
+    unmatched_count = 0
+    missing_id_count = 0
+    for index, comment in enumerate(comments):
+        if not isinstance(comment, dict):
+            raise ValueError(f"Scraper returned a non-object comment at index {index}")
+        text = comment.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"Scraper returned a comment with invalid text at index {index}")
+        if not matching_keywords(text, keywords):
+            unmatched_count += 1
+            continue
+        matched_count += 1
+        raw_id = comment.get("comment_id")
+        comment_id = str(raw_id).strip() if raw_id is not None else ""
+        if not comment_id:
+            missing_id_count += 1
+        elif comment_id in ignored_ids:
+            ignored_count += 1
+            continue
+        # Do not add IDs to a per-run set: duplicate records within this
+        # collection intentionally retain the experimental behaviour.
+        retained.append(comment)
+    return retained, {
+        "comments_received": len(comments),
+        "keyword_matches": matched_count,
+        "already_processed_excluded": ignored_count,
+        "keyword_unmatched_excluded": unmatched_count,
+        "matching_comments_missing_id": missing_id_count,
+        "new_matching_records_retained": len(retained),
+    }
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     base_sql = """
-        SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
+        SELECT campaign_id, portal_id, name, url, keywords, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
@@ -370,9 +429,12 @@ def run(args) -> int:
         queue = load_queue(conn, args.limit, args.force_campaign_id)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
 
+        failures = 0
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
+                if not parse_keywords(campaign["keywords"]):
+                    raise ValueError("Campaign has no valid configured keywords")
                 output_path = campaign_output_path(campaign)
                 if not args.dry_run and not output_path.exists():
                     raise FileNotFoundError(f"Stage A campaign placeholder is missing: {output_path}")
@@ -402,7 +464,6 @@ def run(args) -> int:
             return 0
 
         engine = load_engine(args.data_dir)
-        failures = 0
         stage_c_failures = 0
 
         for index, campaign in enumerate(queue, 1):
@@ -438,6 +499,16 @@ def run(args) -> int:
                 reply_errors = int(video_result.get("reply_parent_errors") or 0)
                 if reply_errors:
                     raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
+                pagination_metrics = video_result.get("pagination_metrics") or {}
+                malformed_count = int(
+                    pagination_metrics.get("malformed_rejected")
+                    or video_result.get("malformed_comments_count")
+                    or 0
+                )
+                if malformed_count:
+                    raise RuntimeError(
+                        f"Collection quarantined/rejected {malformed_count} malformed top-level record(s)"
+                    )
                 if video_result.get("status") != "completed" or result.get("interrupted"):
                     detail = (
                         video_result.get("stop_reason")
@@ -447,9 +518,17 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
+                keywords = parse_keywords(campaign["keywords"])
+                ignored_ids = load_processed_comment_ids(conn, video_id, keywords)
+                filtered_comments, filter_stats = filter_new_matching_comments(
+                    video_result.get("comments") or [], keywords, ignored_ids
+                )
+                filtered_result = dict(video_result)
+                filtered_result["comments"] = filtered_comments
+
                 outputs = result.get("outputs") or {}
                 output_file, actual_comment_count = persist_campaign_json(
-                    video_result, campaign, video_id, target_count
+                    filtered_result, campaign, video_id, target_count
                 )
 
                 current = conn.execute(
@@ -473,7 +552,11 @@ def run(args) -> int:
                 )
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={final_status} raw_records_retained={actual_comment_count} "
+                    f"status={final_status} raw_records_collected={raw_retained} "
+                    f"new_matching_records={actual_comment_count} "
+                    f"already_processed_excluded={filter_stats['already_processed_excluded']} "
+                    f"keyword_unmatched_excluded={filter_stats['keyword_unmatched_excluded']} "
+                    f"matching_records_missing_id={filter_stats['matching_comments_missing_id']} "
                     f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
                     f"collection_mode=raw_no_dedupe output={output_file} "
                     f"run_summary={outputs.get('summary_path')}"
