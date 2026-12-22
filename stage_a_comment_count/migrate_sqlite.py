@@ -205,9 +205,27 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         ignore_ids_exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ignore_list_comment_ids'"
         ).fetchone() is not None
+        ignore_scope_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_scopes)")}
+            if ignore_scopes_exists else set()
+        )
+        ignore_id_columns = (
+            {row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_comment_ids)")}
+            if ignore_ids_exists else set()
+        )
+        missing_ignore_scope = sorted(
+            {"video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns
+        ) if ignore_scopes_exists else []
+        missing_ignore_ids = sorted(
+            {"video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns
+        ) if ignore_ids_exists else []
         print("Ignore List tables: " + ("already exist" if ignore_scopes_exists and ignore_ids_exists else "will be created"))
+        if missing_ignore_scope:
+            print("ignore_list_scopes schema missing: " + ", ".join(missing_ignore_scope))
+        if missing_ignore_ids:
+            print("ignore_list_comment_ids schema missing: " + ", ".join(missing_ignore_ids))
         print(f"Target user_version: {VERSION}")
-        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns and ignore_scopes_exists and ignore_ids_exists:
+        if version == VERSION and not missing and not missing_metrics and leads_exists and content_state_exists and not missing_lead_columns and not missing_content_state_columns and ignore_scopes_exists and ignore_ids_exists and not missing_ignore_scope and not missing_ignore_ids:
             print("Schema is already at the target version; no changes required.")
             return 0
         if not apply:
@@ -227,6 +245,16 @@ def migrate(db_path: Path, apply: bool = False) -> int:
             for statement in CREATE_IGNORE_LIST_SQL.split(';'):
                 if statement.strip():
                     conn.execute(statement)
+            ignore_scope_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_scopes)")
+            }
+            ignore_id_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(ignore_list_comment_ids)")
+            }
+            if {"video_id", "keyword_json", "updated_at_utc"} - ignore_scope_columns:
+                raise RuntimeError("ignore_list_scopes schema is incomplete")
+            if {"video_id", "keyword_json", "comment_id", "first_seen_at_utc"} - ignore_id_columns:
+                raise RuntimeError("ignore_list_comment_ids schema is incomplete")
             content_state_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
             }
