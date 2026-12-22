@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import config
 from comment_paginator import CommentPaginator, PaginatorOutcome
 from comment_schema import safe_source_payload
+from ignore_list_store import IgnoreListStore
 from http_transport import HTTPTransport
 from platform_adapters import TikTokAdapter
 from token_manager import TokenManager
@@ -43,6 +44,7 @@ MAX_REPLY_PAGES_PER_PARENT = 500
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
 IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_{CAMPAIGN_SLUG}.json"
+IGNORE_LIST_DB_PATH = OUTPUT_DIR / "ignore_list.sqlite3"
 RUN_LOCK_PATH = OUTPUT_DIR / f"run_{VIDEO_ID}.lock"
 
 
@@ -101,36 +103,25 @@ def release_run_lock(lock_path: Path, run_id: str) -> bool:
         return False
 
 def load_ignore_ids() -> set[str]:
-    """Load IDs from a prior complete run for this fixed video/keyword."""
-    if not IGNORE_LIST_PATH.exists():
-        return set()
-    data = json.loads(IGNORE_LIST_PATH.read_text(encoding="utf-8"))
-    if (
-        not isinstance(data, dict)
-        or data.get("video_id") != VIDEO_ID
-        or data.get("keywords") != list(KEYWORDS)
-        or not isinstance(data.get("comment_ids"), list)
-        or any(not isinstance(value, str) or not value for value in data["comment_ids"])
-    ):
-        raise ValueError(f"Ignore List is invalid or belongs to another target: {IGNORE_LIST_PATH}")
-    return set(data["comment_ids"])
+    """Load this video's keyword-scoped IDs, importing the legacy JSON once."""
+    store = IgnoreListStore(
+        db_path=IGNORE_LIST_DB_PATH,
+        video_id=VIDEO_ID,
+        keywords=KEYWORDS,
+        legacy_json_path=IGNORE_LIST_PATH,
+    )
+    return store.load_ids()
 
 
 def save_ignore_ids(comment_ids: set[str]) -> None:
-    """Atomically persist only matching comment IDs after a complete scan."""
-    payload = {
-        "schema_version": 1,
-        "video_id": VIDEO_ID,
-        "keywords": list(KEYWORDS),
-        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "comment_ids": sorted(comment_ids),
-    }
-    temporary_path = IGNORE_LIST_PATH.with_suffix(".json.tmp")
-    temporary_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    """Atomically merge matching IDs after a complete collection."""
+    store = IgnoreListStore(
+        db_path=IGNORE_LIST_DB_PATH,
+        video_id=VIDEO_ID,
+        keywords=KEYWORDS,
+        legacy_json_path=IGNORE_LIST_PATH,
     )
-    temporary_path.replace(IGNORE_LIST_PATH)
+    store.merge_ids(comment_ids)
 
 
 def validate_fixed_target() -> None:
@@ -755,7 +746,7 @@ def _main_locked(run_id: str) -> int:
             "reply_workers": REPLY_WORKERS,
             "max_reply_pages_per_parent": MAX_REPLY_PAGES_PER_PARENT,
             "comment_id_deduplication_within_run": False,
-            "persistent_ignore_list": str(IGNORE_LIST_PATH),
+            "persistent_ignore_list": str(IGNORE_LIST_DB_PATH),
         },
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
