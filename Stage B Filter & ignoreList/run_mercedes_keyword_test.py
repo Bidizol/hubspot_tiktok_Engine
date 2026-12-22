@@ -109,10 +109,12 @@ def parse_has_more(value: object) -> bool:
         return True
     if value is False or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
         return False
-    if isinstance(value, str) and value.strip() in {"1", "true", "True"}:
-        return True
-    if isinstance(value, str) and value.strip() in {"0", "false", "False", ""}:
-        return False
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true"}:
+            return True
+        if normalized in {"0", "false"}:
+            return False
     raise ValueError("Reply API returned invalid has_more metadata")
 
 
