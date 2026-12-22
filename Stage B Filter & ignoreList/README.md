@@ -1,8 +1,9 @@
 # Stage B Filter & Ignore List — isolated experiment
 
 This directory is a standalone experiment for the William Last KRM TikTok
-video. It does not import or call the production pipeline, SQLite, Supabase,
-HubSpot, Stage A or Stage C.
+video. It does not import or call the production pipeline, production SQLite,
+Supabase, HubSpot, Stage A or Stage C. Its isolated Ignore List uses a separate
+SQLite database under this directory's test_output folder.
 
 ## Campaign test target
 
