@@ -477,6 +477,7 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
         "seen_cids": list(seen_cids),
 
         "comments": comments,
+        "resume_state": cached.get("resume_state"),
 
     }
 
@@ -485,9 +486,7 @@ def load_cache(worker_id: int, video_id: str) -> dict | None:
 
 
 def persist_checkpoint_for_mode(raw_collection: bool, **checkpoint_args):
-    """Do not persist a second comments dataset in raw campaign collection mode."""
-    if raw_collection:
-        return None, None
+    """Persist raw and normalized progress at durable page boundaries."""
     return save_and_load_cache_safe(**checkpoint_args)
 
 
@@ -1532,7 +1531,10 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
         candidate_cursor = batch_info["checkpoint_cursor"]
 
-        candidate_batch = base_batch_number + batch_info["batch_number"]
+        candidate_batch = (
+            batch_info["batch_number"]
+            if raw_collection else base_batch_number + batch_info["batch_number"]
+        )
 
         _, save_error = persist_checkpoint_for_mode(
 
