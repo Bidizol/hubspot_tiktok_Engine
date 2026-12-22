@@ -679,6 +679,7 @@ def _main_locked(run_id: str) -> int:
 
     completed_reply_sequences = {
         item.get("event_sequence") for item in reply_results
+        if item.get("outcome") == "COMPLETE"
     }
     pending_reply_jobs = [
         item for item in reply_parent_jobs
@@ -703,6 +704,10 @@ def _main_locked(run_id: str) -> int:
         }
         for future in as_completed(future_to_job):
             reply_result = future.result()
+            reply_results[:] = [
+                item for item in reply_results
+                if item.get("event_sequence") != reply_result.get("event_sequence")
+            ]
             reply_results.append(reply_result)
             save_checkpoint()
 
@@ -917,7 +922,7 @@ def _main_locked(run_id: str) -> int:
         len(page_summaries),
         result.metadata.records_received,
         len(top_level_matches),
-        len(reply_futures),
+        len(reply_parent_jobs),
         reply_pages_requested,
         reply_records_received,
         len(reply_matches),
