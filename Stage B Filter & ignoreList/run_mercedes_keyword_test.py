@@ -458,6 +458,7 @@ def main() -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     run_id = "william-last-krm-" + uuid.uuid4().hex
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     try:
         acquire_run_lock(RUN_LOCK_PATH, run_id=run_id)
     except FileExistsError:
