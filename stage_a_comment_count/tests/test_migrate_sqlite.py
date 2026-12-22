@@ -131,13 +131,13 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
         try:
             row = conn.execute(
                 """
-                SELECT video_id, keyword_json, comment_id
+                SELECT portal_id, campaign_id, video_id, keyword_json, comment_id
                   FROM ignore_list_comment_ids
                 """
             ).fetchone()
             self.assertEqual(
                 row,
-                ("1", '["price"]', "existing-comment-1"),
+                ("portal-1", "campaign-1", "1", '["price"]', "existing-comment-1"),
             )
         finally:
             conn.close()
