@@ -234,6 +234,34 @@ Regression coverage is in `tests/test_run_checkpoint.py` and the paginator
 resume test in `tests/test_top_level_completion.py`. These tests use local
 temporary files and fake API responses; they do not contact TikTok.
 
+## Bounded reply queue and total run time
+
+Resource limits for this isolated runner are explicit:
+- At most 10,000 reply-parent jobs are retained in one checkpoint. This is
+  bounded by the top-level paginator's 10,000-comment ceiling; the callback
+  also has a hard guard that stops rather than silently dropping a parent.
+- At most two reply workers run concurrently. The runner submits a new parent
+  only when a worker slot is available; it does not create a Future for every
+  queued parent up front.
+- One parent is limited to 500 reply pages.
+- One invocation has a 3,600-second total execution budget. Top-level
+  pagination retains its shorter 900-second elapsed limit, and reply workers
+  check the shared invocation deadline before starting each additional page.
+
+When the time budget expires, completed reply results are checkpointed and
+unscheduled parent jobs remain in the checkpoint for a later invocation.
+Timed-out or unfinished parents are not treated as complete. The run report
+records them as incomplete, and the Ignore List is not advanced.
+
+The time limit is cooperative, not a hard process kill: an HTTP request already
+in progress may finish after the deadline, bounded by the configured HTTP
+request timeout. The runner drains only the at-most-two active workers before
+exiting, so it does not abandon writes to the checkpoint.
+
+Regression coverage for deadline deferral and the configured bounds is in
+`tests/test_reply_pagination.py`. Tests use fake responses and do not contact
+TikTok.
+
 ## Per-video run lock
 
 Before reading the persistent Ignore List or starting any TikTok requests, the
