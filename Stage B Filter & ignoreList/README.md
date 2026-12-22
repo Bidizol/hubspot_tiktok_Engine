@@ -219,8 +219,11 @@ crash during an in-flight page or parent-reply request may cause that unit of
 work to be fetched again; only completed page boundaries and completed parent
 jobs are treated as durable.
 
-The checkpoint is removed only after the output file is written and the
-Ignore List transaction succeeds for a fully complete collection. Incomplete
+Before the Ignore List transaction, the runner writes a `finalizing` checkpoint
+containing the new IDs and the completed output path. If the process stops
+between the output write and the Ignore List commit, the next invocation
+finishes that commit without scraping again. The checkpoint is removed only
+after the Ignore List transaction succeeds for a fully complete collection. Incomplete
 runs keep the checkpoint and do not advance the Ignore List. Do not delete the
 checkpoint while a run is active. To deliberately discard saved progress,
 stop the runner, verify no process is running, then remove only the
