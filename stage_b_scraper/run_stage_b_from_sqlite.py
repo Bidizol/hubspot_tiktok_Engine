@@ -559,6 +559,9 @@ def run(args) -> int:
                     scraped_comment_count=actual_comment_count,
                     output_file=output_file,
                 )
+                # The campaign JSON is now durable and verified; discard the
+                # temporary raw checkpoint so it cannot become a permanent archive.
+                engine.clear_raw_collection_checkpoint(video_id)
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
                     f"status={final_status} raw_records_collected={raw_retained} "
