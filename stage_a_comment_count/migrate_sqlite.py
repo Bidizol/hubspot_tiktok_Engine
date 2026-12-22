@@ -224,7 +224,9 @@ def migrate(db_path: Path, apply: bool = False) -> int:
                 conn.execute(f"ALTER TABLE metrics_v2 ADD COLUMN {name} {sql_type}")
             conn.execute(CREATE_CONTENT_STATE_SQL)
             conn.execute(CREATE_LEADS_SQL)
-            conn.executescript(CREATE_IGNORE_LIST_SQL)
+            for statement in CREATE_IGNORE_LIST_SQL.split(';'):
+                if statement.strip():
+                    conn.execute(statement)
             content_state_columns = {
                 row["name"] for row in conn.execute("PRAGMA table_info(content_sync_state_v2)")
             }
