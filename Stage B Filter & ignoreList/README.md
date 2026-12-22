@@ -54,6 +54,21 @@ count is exact.
 Regression coverage is in `tests/test_reply_pagination.py`. The tests use
 local fake API responses and do not contact TikTok.
 
+## Top-level completion verification
+
+The top-level paginator now retains the highest valid `reported_total` observed
+during the entire run. A later response reporting a smaller total cannot erase
+earlier evidence that more offsets remain. Pagination continues until the
+current cursor has reached or passed that high-water total, unless the API
+continues to explicitly report `has_more=true` or the page itself contains
+records. Stable terminal-page confirmation still applies after those signals
+no longer indicate more data.
+
+Regression coverage is in `tests/test_top_level_completion.py`. Its fake API
+responses reproduce a total that drops from 120 to 100 while the cursor is 100;
+the test verifies that the paginator continues rather than marking the scan
+complete at that point.
+
 ## Important performance and correctness boundary
 
 The Ignore List currently filters **after TikTok pages have been fetched**.
