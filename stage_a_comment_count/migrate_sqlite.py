@@ -127,7 +127,7 @@ def migrate(db_path: Path, apply: bool = False) -> int:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version not in (1, 2, VERSION):
             raise RuntimeError(
-                f"Unsupported SQLite user_version={version}; expected 1 or {VERSION}. "
+                f"Unsupported SQLite user_version={version}; expected 1, 2, or {VERSION}. "
                 "Refusing to guess or downgrade the schema."
             )
         campaign_columns = {
