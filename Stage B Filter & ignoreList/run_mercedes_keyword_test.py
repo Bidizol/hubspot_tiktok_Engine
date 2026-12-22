@@ -494,6 +494,22 @@ def _main_locked(run_id: str) -> int:
         keywords=KEYWORDS,
     )
     checkpoint = checkpoint_store.load()
+    if checkpoint is not None and checkpoint.get("status") == "finalizing":
+        final_ids = checkpoint.get("final_new_ids")
+        final_output = Path(checkpoint.get("final_output_path", ""))
+        if (
+            not isinstance(final_ids, list)
+            or any(not isinstance(value, str) or not value for value in final_ids)
+            or not final_output.is_file()
+        ):
+            raise ValueError("Finalizing checkpoint is incomplete; refusing to alter the Ignore List")
+        save_ignore_ids(set(final_ids))
+        checkpoint_store.clear()
+        logging.info(
+            "Recovered final Ignore List commit from checkpoint; output=%s new_ids=%d",
+            final_output, len(final_ids),
+        )
+        return 0
     if checkpoint is None:
         run_started = datetime.now(timezone.utc)
         quarantine_path = QUARANTINE_DIR / (
@@ -921,6 +937,10 @@ def _main_locked(run_id: str) -> int:
     temporary_path.replace(output_path)
 
     if collection_complete:
+        checkpoint["status"] = "finalizing"
+        checkpoint["final_new_ids"] = sorted(new_ids)
+        checkpoint["final_output_path"] = str(output_path)
+        checkpoint_store.save(checkpoint)
         save_ignore_ids(updated_ignore_ids)
         logging.info(
             "Ignore List updated: loaded=%d, ignored=%d, new_ids=%d, total=%d",
