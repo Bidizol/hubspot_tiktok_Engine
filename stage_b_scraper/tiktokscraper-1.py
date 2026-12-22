@@ -1214,65 +1214,93 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
     # Weekend raw mode starts from a fresh isolated cache, never a historical deduplicated checkpoint.
-    cached = None if raw_collection else load_cache(worker_id, video_id)
+    cached = load_cache(worker_id, video_id)
 
     if cached and cached.get("is_complete", False):
 
-        # Completed checkpoint data is immutable and is included in the run
-
-        # output even when it exhausts the new-collection budget.
-
-        cached_comments = [
-
-            normalize_comment_record(video_id, item)
-
-            for item in cached.get("comments", [])
-
-        ]
+        # A completed raw checkpoint is reusable if the process stopped after
+        # collection but before the campaign JSON/SQLite finalization completed.
+        cached_comments = (
+            list(cached.get("comments", []))
+            if raw_collection else [
+                normalize_comment_record(video_id, item)
+                for item in cached.get("comments", [])
+            ]
+        )
 
         if not run_control.reserve_comments(len(cached_comments)):
-
             safe_print(f"[W{worker_id}] Existing completed checkpoint exceeds the remaining run comment budget.")
 
-        # A completed checkpoint is never truncated to satisfy a run-level cap.
+        reply_count = sum(
+            1 for item in cached_comments
+            if isinstance(item, dict) and item.get("is_reply") is True
+        )
+        missing_ids = sum(
+            1 for item in cached_comments
+            if not isinstance(item, dict) or item.get("comment_id") in (None, "")
+        )
+        if raw_collection:
+            return {
+                "video_id": video_id, "author": video_author, "worker_id": worker_id,
+                "total_comments": len(cached_comments),
+                "raw_records_retained": len(cached_comments),
+                "top_level_records_retained": len(cached_comments) - reply_count,
+                "reply_records_retained": reply_count,
+                "duplicate_reply_ids_skipped": 0,
+                "reply_parent_errors": 0,
+                "reply_pages": 0,
+                "reply_parent_diagnostics": [],
+                "reply_count_mismatches": 0,
+                "reply_malformed_records": 0,
+                "reply_missing_comment_ids": 0,
+                "reply_queue_limit_reached": False,
+                "collection_mode": "raw_no_dedupe",
+                "total_batches": int(cached.get("batch_number", 0)),
+                "tokens_used": 0, "proxy_rotations": 0, "duplicates_skipped": 0,
+                "invalid_missing_ids": missing_ids, "status": "completed",
+                "stop_reason": "existing_completed_checkpoint",
+                "cache_errors": [], "pagination_outcome": "COMPLETE",
+                "pagination_metrics": cached.get("resume_state") or {},
+                "recovery_budget": recovery_budget.snapshot(),
+                "malformed_comments": [],
+                "malformed_comments_path": None,
+                "malformed_comments_count": 0,
+                "records_received": 0, "valid_comments": None, "new_comments": None,
+                "normalization_anomalies": {},
+                "interrupted": False,
+                "comments": cached_comments,
+            }
 
         return {
-
             "video_id": video_id, "author": video_author, "worker_id": worker_id,
-
             "total_comments": len(cached.get("comments", [])),
-
             "total_batches": int(cached.get("batch_number", 0)),
-
             "tokens_used": 0, "proxy_rotations": 0, "duplicates_skipped": 0,
-
             "invalid_missing_ids": 0, "status": "completed",
-
             "stop_reason": "existing_completed_checkpoint",
-
             "cache_errors": [], "pagination_outcome": "COMPLETE",
-
             "pagination_metrics": {}, "recovery_budget": recovery_budget.snapshot(),
-
             "malformed_comments": [], "malformed_comments_path": None,
-
             "records_received": 0, "valid_comments": 0, "new_comments": 0,
-
             "normalization_anomalies": {},
-
             "comments": cached_comments,
-
         }
 
     if cached and not cached.get("is_complete", False):
 
-        all_comments = [normalize_comment_record(video_id, item) for item in cached.get("comments", [])]
+        all_comments = (
+            list(cached.get("comments", []))
+            if raw_collection else [
+                normalize_comment_record(video_id, item)
+                for item in cached.get("comments", [])
+            ]
+        )
 
         if not run_control.reserve_comments(len(all_comments)):
 
             safe_print(f"[W{worker_id}] Run resource boundary reached before resuming this video.")
 
-        seen_cids = set(cached.get("seen_cids", []))
+        seen_cids = set() if raw_collection else set(cached.get("seen_cids", []))
 
         # Migrate legacy raw-ID dedup keys to the normalized key namespace.
 
@@ -1323,6 +1351,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
     last_checkpoint_cursor = cursor
 
     last_checkpoint_batch = base_batch_number
+    last_resume_state = cached.get("resume_state") if cached else None
 
     cache_errors = []
 
@@ -1499,7 +1528,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
     def persist_batch(batch_info):
 
-        nonlocal last_checkpoint_cursor, last_checkpoint_batch
+        nonlocal last_checkpoint_cursor, last_checkpoint_batch, last_resume_state
 
         candidate_cursor = batch_info["checkpoint_cursor"]
 
@@ -1530,6 +1559,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             stop_reason=batch_info.get("stop_reason"),
 
             run_id=run_id,
+            resume_state=batch_info.get("resume_state"),
 
         )
 
@@ -1554,6 +1584,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         last_checkpoint_cursor = candidate_cursor
 
         last_checkpoint_batch = candidate_batch
+        last_resume_state = batch_info.get("resume_state")
 
 
 
@@ -1577,9 +1608,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
             worker_id=worker_id,
 
-            max_batches=DEFAULT_MAX_BATCHES - base_batch_number,
+            max_batches=DEFAULT_MAX_BATCHES if raw_collection else DEFAULT_MAX_BATCHES - base_batch_number,
 
-            max_comments=remaining_comments,
+            max_comments=MAX_COMMENTS if raw_collection else remaining_comments,
 
             transport=transport,
 
@@ -1598,6 +1629,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             initial_cursor=cursor,
 
             mstoken=token_manager.get_token,
+            resume_state=last_resume_state if raw_collection else None,
 
             on_comment=retain_comment,
 
@@ -1900,6 +1932,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         stop_reason=stop_reason,
 
         run_id=run_id,
+        resume_state=last_resume_state,
 
     )
 
