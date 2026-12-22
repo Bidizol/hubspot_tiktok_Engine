@@ -39,7 +39,7 @@ RAW_COLLECTION_HEADROOM = 1.15
 
 
 def raw_collection_comment_limit(public_count: int) -> int:
-    """Match the tested weekend collector's per-campaign safety limit."""
+    """Bound collection by public count with configured headroom."""
     count = int(public_count or 0)
     if count < 0:
         raise ValueError("public_count cannot be negative")
@@ -52,7 +52,7 @@ def raw_collection_comment_limit(public_count: int) -> int:
 
 def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
                               public_count: int) -> tuple[dict, int]:
-    """Invoke the production scraper with the tested weekend collection settings."""
+    """Invoke production Stage B in raw collection mode with replies enabled."""
     comment_limit = raw_collection_comment_limit(public_count)
     engine.MAX_COMMENTS = comment_limit
     previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
