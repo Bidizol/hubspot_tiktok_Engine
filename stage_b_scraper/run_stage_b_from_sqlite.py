@@ -18,14 +18,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from ignore_list_store import load_processed_comment_ids
-from keyword_matching import parse_keywords
-
 
 ROOT = Path(__file__).resolve().parents[1]
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from ignore_list_store import load_processed_comment_ids
+from keyword_matching import parse_keywords
+
+
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
