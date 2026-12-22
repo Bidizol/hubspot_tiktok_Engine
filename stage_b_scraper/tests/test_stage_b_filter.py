@@ -12,21 +12,25 @@ class ProductionStageBFilterTests(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.conn.execute("""
             CREATE TABLE ignore_list_scopes (
+                portal_id TEXT NOT NULL,
+                campaign_id TEXT NOT NULL,
                 video_id TEXT NOT NULL,
                 keyword_json TEXT NOT NULL,
                 updated_at_utc TEXT,
-                PRIMARY KEY (video_id, keyword_json)
+                PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json)
             )
         """)
         self.conn.execute("""
             CREATE TABLE ignore_list_comment_ids (
+                portal_id TEXT NOT NULL,
+                campaign_id TEXT NOT NULL,
                 video_id TEXT NOT NULL,
                 keyword_json TEXT NOT NULL,
                 comment_id TEXT NOT NULL,
                 first_seen_at_utc TEXT NOT NULL,
-                PRIMARY KEY (video_id, keyword_json, comment_id),
-                FOREIGN KEY (video_id, keyword_json)
-                    REFERENCES ignore_list_scopes(video_id, keyword_json)
+                PRIMARY KEY (portal_id, campaign_id, video_id, keyword_json, comment_id),
+                FOREIGN KEY (portal_id, campaign_id, video_id, keyword_json)
+                    REFERENCES ignore_list_scopes(portal_id, campaign_id, video_id, keyword_json)
             )
         """)
         self.conn.execute("PRAGMA foreign_keys=ON")
@@ -36,10 +40,11 @@ class ProductionStageBFilterTests(unittest.TestCase):
 
     def test_filters_unmatched_and_previously_processed_but_keeps_new_matches(self):
         record_processed_comment_ids(
-            self.conn, "video-1", ["price", "how much"], ["old-1"], now_utc="now"
+            self.conn, "portal-1", "campaign-1", "video-1",
+            ["price", "how much"], ["old-1"], now_utc="now"
         )
         ignored = load_processed_comment_ids(
-            self.conn, "video-1", ["price", "how much"]
+            self.conn, "portal-1", "campaign-1", "video-1", ["price", "how much"]
         )
         comments = [
             {"comment_id": "old-1", "text": "What is the price?", "video_id": "video-1"},
@@ -73,14 +78,27 @@ class ProductionStageBFilterTests(unittest.TestCase):
 
     def test_keyword_scope_isolated_by_exact_keyword_list(self):
         record_processed_comment_ids(
-            self.conn, "video-1", ["price"], ["known"], now_utc="now"
+            self.conn, "portal-1", "campaign-1", "video-1",
+            ["price"], ["known"], now_utc="now"
         )
         self.assertEqual(
-            load_processed_comment_ids(self.conn, "video-1", ["price"]),
+            load_processed_comment_ids(self.conn, "portal-1", "campaign-1", "video-1", ["price"]),
             {"known"},
         )
         self.assertEqual(
-            load_processed_comment_ids(self.conn, "video-1", ["how much"]),
+            load_processed_comment_ids(self.conn, "portal-1", "campaign-1", "video-1", ["how much"]),
+            set(),
+        )
+
+    def test_same_video_and_keywords_are_isolated_between_portals(self):
+        record_processed_comment_ids(
+            self.conn, "portal-1", "campaign-1", "video-1",
+            ["price"], ["tenant-one-id"], now_utc="now"
+        )
+        self.assertEqual(
+            load_processed_comment_ids(
+                self.conn, "portal-2", "campaign-2", "video-1", ["price"]
+            ),
             set(),
         )
 
