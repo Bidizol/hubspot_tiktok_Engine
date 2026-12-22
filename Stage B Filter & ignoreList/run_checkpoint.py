@@ -41,7 +41,7 @@ class RunCheckpoint:
                 "Run checkpoint is invalid or belongs to another video/keyword scope: "
                 + str(self.path)
             )
-        if payload.get("status") not in {"top_level", "replies"}:
+        if payload.get("status") not in {"top_level", "replies", "finalizing"}:
             raise ValueError("Run checkpoint has an unsupported status")
         if not isinstance(payload.get("top_level_matches"), list):
             raise ValueError("Run checkpoint top_level_matches must be a list")
