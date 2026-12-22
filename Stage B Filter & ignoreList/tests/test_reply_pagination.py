@@ -3,12 +3,14 @@
 All TikTok responses are local fixtures; these tests make no network requests.
 """
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 RUNNER_PATH = ROOT / "run_mercedes_keyword_test.py"
 SPEC = importlib.util.spec_from_file_location("isolated_keyword_runner", RUNNER_PATH)
 runner = importlib.util.module_from_spec(SPEC)
