@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import importlib.util
+import hashlib
 import json
 import math
 import os
@@ -129,6 +130,7 @@ def load_engine(data_dir: str | None = None):
         raise RuntimeError("Could not load the existing Stage B scraper module")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    module.RAW_CACHE_BASE_DIR = module.CACHE_DIR
     return module
 
 
@@ -483,6 +485,22 @@ def run(args) -> int:
                 continue
 
             target_count = int(campaign["total_comments_count"] or 0)
+            keywords = parse_keywords(campaign["keywords"])
+            ignored_ids = load_processed_comment_ids(conn, video_id, keywords)
+            scope_payload = json.dumps(
+                {
+                    "campaign_id": str(campaign["campaign_id"]),
+                    "video_id": video_id,
+                    "keywords": keywords,
+                    "target_public_count": target_count,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            scope_key = hashlib.sha256(scope_payload.encode("utf-8")).hexdigest()[:24]
+            engine.CACHE_DIR = engine.RAW_CACHE_BASE_DIR / f"scope_{scope_key}"
+            engine.CACHE_DIR.mkdir(parents=True, exist_ok=True)
             update_campaign(conn, campaign["campaign_id"], "processing")
             run_id = "campaign_" + uuid.uuid4().hex
             print(
@@ -533,8 +551,6 @@ def run(args) -> int:
                     )
                     raise RuntimeError(f"Scrape did not complete: {detail}")
 
-                keywords = parse_keywords(campaign["keywords"])
-                ignored_ids = load_processed_comment_ids(conn, video_id, keywords)
                 filtered_comments, filter_stats = filter_new_matching_comments(
                     video_result.get("comments") or [], keywords, ignored_ids
                 )
@@ -545,6 +561,9 @@ def run(args) -> int:
                 output_file, actual_comment_count = persist_campaign_json(
                     filtered_result, campaign, video_id, target_count
                 )
+                # The JSON is durable; remove its temporary raw checkpoint before
+                # changing the campaign status so a crash cannot reuse stale data.
+                engine.clear_raw_collection_checkpoint(video_id)
 
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
@@ -562,12 +581,9 @@ def run(args) -> int:
                 update_campaign(
                     conn, campaign["campaign_id"], final_status, error_message,
                     last_scraped_count=target_count,
-                    scraped_comment_count=actual_comment_count,
+                    scraped_comment_count=raw_retained,
                     output_file=output_file,
                 )
-                # The campaign JSON is now durable and verified; discard the
-                # temporary raw checkpoint so it cannot become a permanent archive.
-                engine.clear_raw_collection_checkpoint(video_id)
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
                     f"status={final_status} raw_records_collected={raw_retained} "
