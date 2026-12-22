@@ -149,6 +149,51 @@ def parse_reported_reply_total(value: object) -> int | None:
     return value
 
 
+def reply_count_diagnostic(
+    parent_reply_count: int | None,
+    observed_reply_records: int,
+    endpoint_reported_total: int | None,
+) -> dict:
+    """Compare independent reply-count signals without treating drift as failure."""
+    parent_delta = (
+        observed_reply_records - parent_reply_count
+        if parent_reply_count is not None else None
+    )
+    endpoint_delta = (
+        observed_reply_records - endpoint_reported_total
+        if endpoint_reported_total is not None else None
+    )
+    parent_endpoint_delta = (
+        endpoint_reported_total - parent_reply_count
+        if endpoint_reported_total is not None and parent_reply_count is not None
+        else None
+    )
+    mismatches = []
+    if parent_delta not in (None, 0):
+        mismatches.append("parent_reply_count_vs_observed")
+    if endpoint_delta not in (None, 0):
+        mismatches.append("endpoint_reported_total_vs_observed")
+    if parent_endpoint_delta not in (None, 0):
+        mismatches.append("parent_reply_count_vs_endpoint_total")
+    return {
+        "parent_reported_reply_count": parent_reply_count,
+        "endpoint_reported_total": endpoint_reported_total,
+        "observed_reply_records": observed_reply_records,
+        "parent_count_minus_observed": (
+            parent_reply_count - observed_reply_records
+            if parent_reply_count is not None else None
+        ),
+        "endpoint_total_minus_observed": (
+            endpoint_reported_total - observed_reply_records
+            if endpoint_reported_total is not None else None
+        ),
+        "endpoint_total_minus_parent_count": parent_endpoint_delta,
+        "mismatch": bool(mismatches),
+        "mismatch_reasons": mismatches,
+        "interpretation": "diagnostic_only_counts_may_change_or_be_inconsistent",
+    }
+
+
 def collect_parent_replies(
     *,
     adapter: TikTokAdapter,
@@ -156,6 +201,7 @@ def collect_parent_replies(
     parent_comment_id: str,
     event_sequence: int,
     parent_page_number: int,
+    expected_reply_count: int | None = None,
 ) -> dict:
     """Collect a parent's replies without trusting has_more=False over page data.
 
@@ -273,6 +319,10 @@ def collect_parent_replies(
                     "pages_requested": pages_requested,
                     "records_received": records_received,
                     "reported_total": max_reported_total,
+                    "expected_reply_count": expected_reply_count,
+                    "reply_count_diagnostics": reply_count_diagnostic(
+                        expected_reply_count, records_received, max_reported_total
+                    ),
                     "final_cursor": cursor,
                     "missing_comment_ids": missing_comment_ids,
                     "malformed_records": malformed_records,
@@ -300,6 +350,10 @@ def collect_parent_replies(
             "pages_requested": pages_requested,
             "records_received": records_received,
             "reported_total": max_reported_total,
+            "expected_reply_count": expected_reply_count,
+            "reply_count_diagnostics": reply_count_diagnostic(
+                expected_reply_count, records_received, max_reported_total
+            ),
             "final_cursor": cursor,
             "missing_comment_ids": missing_comment_ids,
             "malformed_records": malformed_records,
@@ -445,6 +499,7 @@ def main() -> int:
                     parent_comment_id=parent_id,
                     event_sequence=current_sequence,
                     parent_page_number=page_number,
+                    expected_reply_count=reply_count,
                 ))
             else:
                 reply_parent_missing_id.append({
@@ -554,6 +609,25 @@ def main() -> int:
     reply_records_received = sum(
         item["records_received"] for item in reply_results
     )
+    reply_count_diagnostics = [
+        {
+            "parent_comment_id": item["parent_comment_id"],
+            "event_sequence": item["event_sequence"],
+            **item["reply_count_diagnostics"],
+        }
+        for item in reply_results
+    ]
+    reply_count_mismatches = [
+        item for item in reply_count_diagnostics if item["mismatch"]
+    ]
+    reply_expected_counts_known = [
+        item["expected_reply_count"] for item in reply_results
+        if item.get("expected_reply_count") is not None
+    ]
+    reply_endpoint_totals_known = [
+        item["reported_total"] for item in reply_results
+        if item.get("reported_total") is not None
+    ]
     pagination_complete = result.outcome == PaginatorOutcome.COMPLETE
     malformed_rejected = result.metadata.malformed_rejected + len(reply_malformed_records)
     missing_comment_ids = result.metadata.missing_comment_ids + sum(
@@ -613,6 +687,15 @@ def main() -> int:
             "reply_pages_requested": reply_pages_requested,
             "reply_records_received": reply_records_received,
             "matching_replies_retained": len(reply_matches),
+            "count_diagnostics": {
+                "parents_with_known_parent_reply_count": len(reply_expected_counts_known),
+                "sum_of_parent_reported_reply_counts": sum(reply_expected_counts_known),
+                "parents_with_known_endpoint_reported_total": len(reply_endpoint_totals_known),
+                "sum_of_endpoint_reported_totals": sum(reply_endpoint_totals_known),
+                "parents_with_count_mismatch": len(reply_count_mismatches),
+                "mismatch_is_collection_failure": False,
+                "per_parent": reply_count_diagnostics,
+            },
             "errors": reply_errors,
         },
         "top_level_matching_records_seen": len(top_level_matches),
@@ -660,7 +743,7 @@ def main() -> int:
     logging.info(
         "Finished: top_level_outcome=%s, top_pages=%d, top_records=%d, "
         "top_matches=%d, reply_parents=%d, reply_pages=%d, reply_records=%d, "
-        "reply_matches=%d, reply_errors=%d, total_matches=%d",
+        "reply_matches=%d, reply_errors=%d, reply_count_mismatches=%d, total_matches=%d",
         result.outcome.name,
         len(page_summaries),
         result.metadata.records_received,
@@ -670,6 +753,7 @@ def main() -> int:
         reply_records_received,
         len(reply_matches),
         len(reply_errors),
+        len(reply_count_mismatches),
         len(all_matches),
     )
     logging.info("Combined matched-only JSON: %s", output_path)
