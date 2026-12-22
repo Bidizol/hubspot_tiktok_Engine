@@ -102,8 +102,6 @@ CREATE TABLE IF NOT EXISTS ignore_list_comment_ids (
         REFERENCES ignore_list_scopes(video_id, keyword_json)
         ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_ignore_list_video_scope
-    ON ignore_list_comment_ids(video_id, keyword_json);
 """
 
 INDEX_SQL = (
