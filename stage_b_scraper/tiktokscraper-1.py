@@ -1592,6 +1592,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         if save_error:
 
             cache_errors.append(str(save_error))
+            del all_comments[last_checkpoint_comment_count:]
 
             safe_print(
 
