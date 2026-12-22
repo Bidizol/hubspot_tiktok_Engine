@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 import config
 from comment_paginator import CommentPaginator, PaginatorOutcome
+from comment_schema import safe_source_payload
 from http_transport import HTTPTransport
 from platform_adapters import TikTokAdapter
 from token_manager import TokenManager
@@ -38,6 +39,7 @@ REPLY_WORKERS = 2
 MAX_REPLY_PAGES_PER_PARENT = 500
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
+QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
 IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_{CAMPAIGN_SLUG}.json"
 
 
@@ -280,6 +282,26 @@ def collect_parent_replies(
 def main() -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+    run_started = datetime.now(timezone.utc)
+    quarantine_path = QUARANTINE_DIR / (
+        "william_last_krm_malformed_" + run_started.strftime("%Y%m%dT%H%M%SZ") + ".jsonl"
+    )
+    malformed_quarantined = 0
+
+    def quarantine_top_level_comment(record: object, reason: str) -> None:
+        nonlocal malformed_quarantined
+        entry = {
+            "schema_version": 1,
+            "video_id": VIDEO_ID,
+            "source_type": "top_level",
+            "reason": reason,
+            "record": safe_source_payload(record),
+        }
+        with quarantine_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False, default=str) + "\\n")
+            handle.flush()
+        malformed_quarantined += 1
 
     logging.basicConfig(
         level=logging.INFO,
@@ -399,6 +421,7 @@ def main() -> int:
             on_batch=lambda batch_info: record_page(
                 batch_info, top_level_matches, page_summaries
             ),
+            on_malformed_comment=quarantine_top_level_comment,
         )
 
         reply_results = [
@@ -458,10 +481,19 @@ def main() -> int:
     reply_records_received = sum(
         item["records_received"] for item in reply_results
     )
-    reply_collection_complete = (
-        result.outcome == PaginatorOutcome.COMPLETE
-        and not reply_errors
+    pagination_complete = result.outcome == PaginatorOutcome.COMPLETE
+    malformed_rejected = result.metadata.malformed_rejected
+    missing_comment_ids = result.metadata.missing_comment_ids
+    if malformed_quarantined != malformed_rejected:
+        logging.error(
+            "Malformed quarantine count mismatch: rejected=%d quarantined=%d",
+            malformed_rejected, malformed_quarantined,
+        )
+    top_level_integrity_complete = (
+        malformed_rejected == 0 and malformed_quarantined == malformed_rejected
     )
+    reply_collection_complete = pagination_complete and not reply_errors
+    collection_complete = reply_collection_complete and top_level_integrity_complete
 
     payload = {
         "test": "standalone_campaign_keyword_filter_with_replies",
@@ -484,6 +516,14 @@ def main() -> int:
         "pagination_outcome": result.outcome.name,
         "pagination_stop_reason": result.metadata.stop_reason,
         "pagination_metrics": result.metadata.to_dict(),
+        "collection_complete": collection_complete,
+        "top_level_data_quality": {
+            "integrity_complete": top_level_integrity_complete,
+            "malformed_records_rejected": malformed_rejected,
+            "malformed_records_quarantined": malformed_quarantined,
+            "missing_comment_ids": missing_comment_ids,
+            "quarantine_file": str(quarantine_path) if malformed_quarantined else None,
+        },
         "pages": page_summaries,
         "reply_collection": {
             "complete": reply_collection_complete,
@@ -501,8 +541,8 @@ def main() -> int:
         "existing_matching_records_ignored": existing_matches_ignored,
         "new_matching_records_retained": len(new_matches),
         "new_unique_matching_ids": len(new_ids),
-        "ignore_list_total_ids_after_run": len(updated_ignore_ids) if reply_collection_complete else len(ignored_ids_before_run),
-        "ignore_list_updated": reply_collection_complete,
+        "ignore_list_total_ids_after_run": len(updated_ignore_ids) if collection_complete else len(ignored_ids_before_run),
+        "ignore_list_updated": collection_complete,
         "total_matches_retained": len(new_matches),
         "comments": new_matches,
     }
@@ -519,7 +559,7 @@ def main() -> int:
     )
     temporary_path.replace(output_path)
 
-    if reply_collection_complete:
+    if collection_complete:
         save_ignore_ids(updated_ignore_ids)
         logging.info(
             "Ignore List updated: loaded=%d, ignored=%d, new_ids=%d, total=%d",
@@ -529,7 +569,11 @@ def main() -> int:
             len(updated_ignore_ids),
         )
     else:
-        logging.warning("Collection incomplete; Ignore List was not updated.")
+        logging.warning(
+            "Collection incomplete; Ignore List was not updated. "
+            "pagination_complete=%s reply_errors=%d malformed_records=%d",
+            pagination_complete, len(reply_errors), malformed_rejected,
+        )
 
     logging.info(
         "Finished: top_level_outcome=%s, top_pages=%d, top_records=%d, "
@@ -548,7 +592,7 @@ def main() -> int:
     )
     logging.info("Combined matched-only JSON: %s", output_path)
 
-    return 0 if reply_collection_complete else 2
+    return 0 if collection_complete else 2
 
 
 def record_page(
