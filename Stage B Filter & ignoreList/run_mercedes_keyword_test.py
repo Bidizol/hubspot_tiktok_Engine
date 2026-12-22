@@ -564,10 +564,12 @@ def main() -> int:
             "Malformed quarantine count mismatch: rejected=%d quarantined=%d",
             malformed_rejected, malformed_quarantined,
         )
-    top_level_integrity_complete = (
+    data_integrity_complete = (
         malformed_rejected == 0 and malformed_quarantined == malformed_rejected
     )
-    reply_collection_complete = pagination_complete and not reply_errors
+    reply_collection_complete = (
+        pagination_complete and not reply_errors and not reply_malformed_records
+    )
     collection_complete = collection_is_complete(
         result.outcome, reply_errors, malformed_rejected, malformed_quarantined
     )
@@ -594,9 +596,10 @@ def main() -> int:
         "pagination_stop_reason": result.metadata.stop_reason,
         "pagination_metrics": result.metadata.to_dict(),
         "collection_complete": collection_complete,
-        "top_level_data_quality": {
-            "integrity_complete": top_level_integrity_complete,
+        "data_quality": {
+            "integrity_complete": data_integrity_complete,
             "malformed_records_rejected": malformed_rejected,
+            "top_level_malformed_records_rejected": result.metadata.malformed_rejected,
             "malformed_records_quarantined": malformed_quarantined,
             "malformed_reply_records_rejected": len(reply_malformed_records),
             "missing_comment_ids": missing_comment_ids,
