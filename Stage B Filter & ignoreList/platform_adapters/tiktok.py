@@ -133,27 +133,61 @@ class TikTokAdapter(PlatformAdapter):
         })
         url = "https://www.tiktok.com/api/comment/list/reply/?" + query
 
-        response = self.transport.request_with_retry(
-            "GET", url,
-            retry_budget=self.retry_budget,
-            retry_component=("proxy" if self.transport.proxy_url else "http"),
-            headers={
-                "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "referer": "https://www.tiktok.com/",
-            },
-            expect_json=True,
-            maximum_attempts=self.transport.max_retries,
-        )
+        response = None
+        data = None
+        for attempt in range(1, self.max_api_response_retries + 1):
+            response = self.transport.request_with_retry(
+                "GET", url,
+                retry_budget=self.retry_budget,
+                retry_component=("proxy" if self.transport.proxy_url else "http"),
+                headers={
+                    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                    "referer": "https://www.tiktok.com/",
+                },
+                expect_json=True,
+                maximum_attempts=self.transport.max_retries,
+            )
+            data = response.json_data
+            if not isinstance(data, dict):
+                return {"error": "response_not_object"}
 
-        data = response.json_data
+            api_status = data.get("status_code")
+            if api_status in (None, 0, "0"):
+                break
+
+            logger.warning(
+                "TikTok reply application response was not successful: "
+                "video_id=%s parent_comment_id=%s cursor=%s status_code=%s attempt=%d/%d",
+                self.video_id, str(parent_comment_id)[:64], cursor,
+                str(api_status)[:32], attempt, self.max_api_response_retries,
+            )
+            if attempt >= self.max_api_response_retries:
+                return {
+                    "error": "api_error",
+                    "api_status_code": str(api_status)[:32],
+                    "retry_exhausted": True,
+                    "api_attempts": attempt,
+                }
+
+            if self.retry_budget is not None and not self.retry_budget.consume_retry(
+                "api_response", "TIKTOK_REPLY_APPLICATION_STATUS"
+            ):
+                return {
+                    "error": "api_error",
+                    "api_status_code": str(api_status)[:32],
+                    "retry_exhausted": True,
+                    "api_attempts": attempt,
+                }
+
+            ceiling = min(self.MAX_API_RETRY_DELAY_SECONDS, 2.0 ** (attempt - 1))
+            delay = random.uniform(0.5, max(0.5, ceiling))
+            if self.retry_budget is not None:
+                delay = min(delay, self.retry_budget.remaining_seconds())
+            if delay > 0:
+                time.sleep(delay)
+
         if not isinstance(data, dict):
             return {"error": "response_not_object"}
-
-        if data.get("status_code") not in (None, 0, "0"):
-            return {
-                "error": "api_error",
-                "api_status_code": str(data.get("status_code"))[:32],
-            }
 
         comments = data.get("comments")
         if not isinstance(comments, list):
