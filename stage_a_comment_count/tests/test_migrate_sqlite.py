@@ -39,8 +39,8 @@ class CentralSQLiteMigrationTests(unittest.TestCase):
                 error TEXT
             );
             INSERT INTO campaigns_sync (
-                campaign_id, portal_id, name, url, total_comments_count, synced_at
-            ) VALUES ('campaign-1', 'portal-1', 'Demo', 'https://tiktok.com/@demo/video/1', 12, 'now');
+                campaign_id, portal_id, name, url, keywords, total_comments_count, synced_at
+            ) VALUES ('campaign-1', 'portal-1', 'Demo', 'https://tiktok.com/@demo/video/1', 'price', 12, 'now');
             INSERT INTO metrics_v2 (ts, url, status, comment_count)
             VALUES ('now', 'https://tiktok.com/@demo/video/1', 'ok', 12);
             PRAGMA user_version = 1;
