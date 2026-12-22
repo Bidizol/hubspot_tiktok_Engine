@@ -9,6 +9,7 @@ video/keyword-scoped Ignore List. Runtime stages never execute DDL.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sqlite3
 import sys
@@ -128,7 +129,7 @@ def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
     columns = {
         row["name"] for row in conn.execute("PRAGMA table_info(comment_leads)")
     }
-    required = {"campaign_id", "tiktok_comment_id", "created_at"}
+    required = {"campaign_id", "tiktok_comment_id"}
     if not required.issubset(columns):
         return 0
 
