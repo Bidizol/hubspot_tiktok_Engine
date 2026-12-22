@@ -451,6 +451,12 @@ def append_quarantine_record(
         handle.flush()
 
 
+def ensure_reply_job_capacity(reply_parent_jobs: list[dict]) -> None:
+    """Stop top-level pagination before retaining more than the bounded reply queue."""
+    if len(reply_parent_jobs) >= MAX_REPLY_PARENT_JOBS:
+        raise PaginationStop("max_reply_parent_jobs_reached")
+
+
 def collection_is_complete(
     pagination_outcome: PaginatorOutcome,
     reply_errors: list[dict],
@@ -670,8 +676,7 @@ def _main_locked(run_id: str) -> int:
 
         reply_count = normalized.get("reply_count")
         if isinstance(reply_count, int) and reply_count > 0:
-            if len(reply_parent_jobs) >= MAX_REPLY_PARENT_JOBS:
-                raise PaginationStop("max_reply_parent_jobs_reached")
+            ensure_reply_job_capacity(reply_parent_jobs)
             parent_id = normalized.get("comment_id")
             if parent_id:
                 # Queue the parent durably; reply requests start after top-level
