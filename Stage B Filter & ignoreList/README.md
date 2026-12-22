@@ -37,6 +37,23 @@ The William Last KRM Ignore List is separate from the Galaxy S26 Ultra test.
 It stores only matching comment IDs, the video ID, keyword scope and update
 timestamp. It does not store non-matching comment text.
 
+## Reply pagination correction
+
+The reply collector does not treat `has_more=False` as terminal when the
+same response contains reply records or when the highest reported reply total
+is still beyond the current cursor. It continues only when TikTok supplies a
+valid advancing cursor. If the cursor is missing, invalid, repeated, or
+regresses, that parent is marked failed rather than silently accepting a
+partial reply collection.
+
+An empty page with `has_more=False` is terminal only when the highest valid
+reported reply total observed so far is not beyond the current cursor. Reply
+totals are treated as supporting evidence, not as a guarantee that TikTok's
+count is exact.
+
+Regression coverage is in `tests/test_reply_pagination.py`. The tests use
+local fake API responses and do not contact TikTok.
+
 ## Important performance and correctness boundary
 
 The Ignore List currently filters **after TikTok pages have been fetched**.
