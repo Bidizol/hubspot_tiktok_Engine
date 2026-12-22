@@ -244,3 +244,37 @@ def test_empty_terminal_page_completes_when_no_more_evidence_exists():
     assert result["error"] is None
     assert result["pages_requested"] == 1
     assert result["records_received"] == 0
+
+
+
+def test_reply_worker_defers_before_next_page_when_run_deadline_is_reached():
+    adapter = FakeAdapter([
+        {
+            "comments": [{"cid": "reply-late", "text": "William reply"}],
+            "has_more": False,
+            "next_cursor": 20,
+            "reported_total": 21,
+        }
+    ])
+
+    result = runner.collect_parent_replies(
+        adapter=adapter,
+        token_manager=FakeTokenManager(),
+        parent_comment_id="parent-1",
+        event_sequence=8,
+        parent_page_number=3,
+        deadline_monotonic=0,
+    )
+
+    assert result["outcome"] == "DEFERRED"
+    assert result["error"] == "run_total_time_limit_reached"
+    assert result["pages_requested"] == 0
+    assert result["matches"] == []
+    assert adapter.cursors == []
+
+
+def test_reply_resource_limits_are_explicit_and_bounded():
+    assert runner.REPLY_WORKERS == 2
+    assert runner.MAX_REPLY_PARENT_JOBS == 10_000
+    assert runner.MAX_REPLY_PAGES_PER_PARENT == 500
+    assert runner.RUN_TOTAL_TIMEOUT_SECONDS == 3_600
