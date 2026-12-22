@@ -27,15 +27,23 @@ python3 run_mercedes_keyword_test.py
 1. **First run:** no William Last KRM Ignore List exists yet. The scraper
    collects top-level comments and replies, retains matching records, writes
    the matched-only JSON, and creates
-   `test_output/ignore_list_7721630935023635732_william_last_krm.json`.
+   `test_output/ignore_list.sqlite3` database.
 2. **Second run:** it loads the saved matching comment IDs. After collection,
    matching records whose IDs were saved by the first completed run are
    excluded from the second run's output. Newly discovered matching IDs are
    added to the Ignore List.
 
-The William Last KRM Ignore List is separate from the Galaxy S26 Ultra test.
-It stores only matching comment IDs, the video ID, keyword scope and update
-timestamp. It does not store non-matching comment text.
+The William Last KRM Ignore List is stored in SQLite at
+`test_output/ignore_list.sqlite3`. Its primary key scopes each comment ID to
+the exact video ID and ordered keyword list. It stores IDs and timestamps only;
+it does not store non-matching comment text or archive comment records.
+
+On first use, the store validates and imports the previous JSON Ignore List
+into the matching SQLite scope in a single transaction. The original JSON file
+is retained as a migration backup and is not deleted or modified. If that file
+is malformed or belongs to another video/keyword scope, the runner stops rather
+than silently starting with an empty Ignore List. Once imported, SQLite is the
+source of truth; later runs do not re-import the backup.
 
 ## Reply pagination correction
 
@@ -133,15 +141,17 @@ is still written for diagnosis, but the Ignore List is not advanced.
 ## Output
 
 - Timestamped matched-only run JSON files are written under `test_output/`.
-- The William Last KRM Ignore List is stored in the file named above.
+- The William Last KRM Ignore List is stored in `test_output/ignore_list.sqlite3`.
 - Run JSON includes loaded ID count, ignored matching-record count, newly
   retained matching-record count, and resulting Ignore List size.
 
 To repeat the William Last KRM experiment from a clean first-run state, remove
-only its Ignore List file (keep timestamped run outputs):
+only its SQLite scope using a deliberate database reset (keep timestamped run
+outputs). Do not delete the whole database if it contains other video/keyword
+scopes.
 
 ```bash
-rm test_output/ignore_list_7721630935023635732_william_last_krm.json
+# Use a scoped SQLite reset procedure; do not delete ignore_list.sqlite3 wholesale.
 ```
 
 Do not delete the Galaxy S26 Ultra Ignore List. Do not run this experiment
@@ -163,6 +173,26 @@ Pagination errors, malformed records, and failed reply jobs continue to govern
 collection completeness. The diagnostics count all received reply records,
 not only keyword matches.
 
+
+## SQLite Ignore List storage
+
+Persistent IDs are stored in `test_output/ignore_list.sqlite3`, not in a
+rewritten JSON file. The schema uses:
+- `ignore_list_scopes`: one row per video ID and exact keyword-list scope.
+- `ignore_list_comment_ids`: one row per matching comment ID within that scope.
+
+SQLite uses WAL journaling, a 10-second busy timeout, and FULL synchronous
+commits. Each run reads its scoped IDs under a transaction. At the end of a
+complete collection, newly discovered matching IDs are merged in one
+`BEGIN IMMEDIATE` transaction. Failed/incomplete runs never merge IDs.
+The primary key prevents persistent duplicate IDs, while the run output still
+preserves repeated matching records received during the same run.
+
+The first load imports the prior JSON Ignore List once, after validating its
+video ID, exact keyword list, and every ID. The JSON file remains untouched as
+a migration backup. A malformed legacy file causes a hard failure; the runner
+does not fall back to an empty list. SQLite stores no comment text and is
+scoped by both video and keyword list.
 
 ## Per-video run lock
 
