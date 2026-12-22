@@ -145,7 +145,7 @@ def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
     )
     for row in rows:
         url = str(row["url"] or "")
-        match = re.search(r"/video/(\\d+)(?:/|$)", url)
+        match = re.search(r"/video/(\d+)(?:[/?#]|$)", url)
         if not match:
             continue
         video_id = match.group(1)
