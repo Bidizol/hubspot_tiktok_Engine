@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import socket
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -41,7 +43,62 @@ MAX_REPLY_PAGES_PER_PARENT = 500
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
 IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_{CAMPAIGN_SLUG}.json"
+RUN_LOCK_PATH = OUTPUT_DIR / f"run_{VIDEO_ID}.lock"
 
+
+def acquire_run_lock(lock_path: Path, *, run_id: str, pid: int | None = None, hostname: str | None = None) -> dict:
+    """Create an exclusive per-video lock; never steal an existing lock."""
+    metadata = {
+        "schema_version": 1,
+        "video_id": VIDEO_ID,
+        "run_id": run_id,
+        "pid": os.getpid() if pid is None else pid,
+        "hostname": socket.gethostname() if hostname is None else hostname,
+        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    encoded = (json.dumps(metadata, sort_keys=True) + "\n").encode("utf-8")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    descriptor = os.open(str(lock_path), flags, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except Exception:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        try:
+            lock_path.unlink()
+        except OSError:
+            pass
+        raise
+    return metadata
+
+
+def release_run_lock(lock_path: Path, run_id: str) -> bool:
+    """Remove only a lock still owned by this run; refuse to remove replacements."""
+    try:
+        current = json.loads(lock_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    except (OSError, json.JSONDecodeError):
+        logging.error("Run lock is unreadable; leaving it in place: %s", lock_path)
+        return False
+    if not isinstance(current, dict) or current.get("run_id") != run_id:
+        logging.error("Run lock ownership changed; leaving it in place: %s", lock_path)
+        return False
+    try:
+        lock_path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        logging.exception("Could not release run lock: %s", lock_path)
+        return False
 
 def load_ignore_ids() -> set[str]:
     """Load IDs from a prior complete run for this fixed video/keyword."""
@@ -395,6 +452,45 @@ def collection_is_complete(
 
 
 def main() -> int:
+    """Serialize runs for this video before reading or changing its Ignore List."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    run_id = "william-last-krm-" + uuid.uuid4().hex
+    try:
+        acquire_run_lock(RUN_LOCK_PATH, run_id=run_id)
+    except FileExistsError:
+        try:
+            existing = json.loads(RUN_LOCK_PATH.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                owner = "pid={0} host={1} started_at_utc={2} run_id={3}".format(
+                    existing.get("pid"), existing.get("hostname"),
+                    existing.get("started_at_utc"), existing.get("run_id"),
+                )
+            else:
+                owner = "unrecognized lock metadata"
+        except Exception:
+            owner = "lock metadata unreadable"
+        logging.error(
+            "Another run may already own this video lock (%s). "
+            "No scraping or Ignore List access was started. "
+            "Verify the recorded process is no longer running before manual lock removal.",
+            owner,
+        )
+        return 3
+    except OSError:
+        logging.exception("Could not acquire per-video run lock; refusing to start.")
+        return 3
+
+    try:
+        return _main_locked(run_id)
+    finally:
+        if not release_run_lock(RUN_LOCK_PATH, run_id):
+            logging.error("Run finished but its lock was not safely released: %s", RUN_LOCK_PATH)
+
+
+def _main_locked(run_id: str) -> int:
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
@@ -412,10 +508,6 @@ def main() -> int:
         )
         malformed_quarantined += 1
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
     ignored_ids_before_run = load_ignore_ids()
     logging.info("Persistent Ignore List loaded: %d IDs", len(ignored_ids_before_run))
 
@@ -432,7 +524,7 @@ def main() -> int:
     adapter = TikTokAdapter(
         transport=transport,
         video_id=VIDEO_ID,
-        run_id="william-last-krm-" + uuid.uuid4().hex,
+        run_id=run_id,
     )
     paginator = CommentPaginator(
         video_id=VIDEO_ID,
