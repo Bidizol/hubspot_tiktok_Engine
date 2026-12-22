@@ -27,12 +27,62 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from ignore_list_store import load_processed_comment_ids
-from keyword_matching import parse_keywords
+from keyword_matching import matching_keywords, parse_keywords
 
 
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def filter_new_matching_comments(
+    comments: list[dict],
+    keywords: list[str],
+    ignored_ids: set[str],
+) -> tuple[list[dict], dict[str, int]]:
+    """Compatibility helper for tests/tools; runtime filtering stays in the filter engine."""
+    if not keywords:
+        raise ValueError("At least one keyword is required")
+    kept: list[dict] = []
+    stats = {
+        "already_processed_excluded": 0,
+        "keyword_unmatched_excluded": 0,
+        "new_matching_records_retained": 0,
+        "matching_comments_missing_id": 0,
+    }
+    for comment in comments:
+        if not isinstance(comment, dict):
+            stats["keyword_unmatched_excluded"] += 1
+            continue
+        found = matching_keywords(str(comment.get("text") or ""), keywords)
+        if not found:
+            stats["keyword_unmatched_excluded"] += 1
+            continue
+        comment_id = str(comment.get("comment_id") or "")
+        if comment_id and comment_id in ignored_ids:
+            stats["already_processed_excluded"] += 1
+            continue
+        if not comment_id:
+            stats["matching_comments_missing_id"] += 1
+        kept.append({**comment, "matched_keywords": found})
+        stats["new_matching_records_retained"] += 1
+    return kept, stats
+
+
+def _stage_c_comment(match: dict, video_id: str) -> dict:
+    """Adapt one standalone filter match to Stage C's normalized comment contract."""
+    normalized = match.get("normalized")
+    if not isinstance(normalized, dict):
+        raise ValueError("Filter match is missing its normalized TikTok comment")
+    return {
+        **normalized,
+        "video_id": str(video_id),
+        "comment_id": normalized.get("comment_id") or match.get("comment_id"),
+        "matched_keywords": list(match.get("matched_keywords") or []),
+        "source_type": match.get("source_type"),
+        "parent_comment_id": match.get("parent_comment_id"),
+        "raw_record": match.get("raw_record"),
+    }
 
 
 def safe_path_component(value, label: str) -> str:
@@ -76,6 +126,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
+        "stage_c_status", "stage_c_error",
     }
     missing = sorted(required - existing)
     if missing:
@@ -129,6 +180,8 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
         UPDATE campaigns_sync
            SET scrape_status = ?,
                scrape_error = ?,
+               stage_c_status = CASE WHEN ? = 'completed' THEN 'pending' ELSE stage_c_status END,
+               stage_c_error = CASE WHEN ? = 'completed' THEN NULL ELSE stage_c_error END,
                last_scraped_public_count =
                    CASE WHEN ? IS NULL THEN last_scraped_public_count ELSE ? END,
                scraped_comment_count =
@@ -138,7 +191,7 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
          WHERE campaign_id = ?
         """,
         (
-            status, error,
+            status, error, status, status,
             last_scraped_count, last_scraped_count,
             scraped_comment_count, scraped_comment_count,
             output_file, output_file,
@@ -419,8 +472,9 @@ def run(args) -> int:
                         f"reply_errors={reply_collection.get('parents_failed')}"
                     )
                 normalized_comments = [
-                    item["normalized"] for item in result.get("comments", [])
-                    if isinstance(item, dict) and isinstance(item.get("normalized"), dict)
+                    _stage_c_comment(item, video_id)
+                    for item in result.get("comments", [])
+                    if isinstance(item, dict)
                 ]
                 output_file, actual_comment_count = persist_campaign_json(
                     {"comments": normalized_comments}, campaign, video_id, target_count
