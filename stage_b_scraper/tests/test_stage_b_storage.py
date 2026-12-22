@@ -55,6 +55,38 @@ class CampaignJsonStorageTests(unittest.TestCase):
         self.assertTrue(metadata["scraped_at_utc"])
         self.assertEqual(sorted(p.name for p in self.output.parent.iterdir()), ["Storage Test.json"])
 
+
+    def test_standalone_match_is_converted_to_stage_c_comment_contract(self):
+        match = {
+            "normalized": {
+                "platform": "tiktok",
+                "video_id": "123456789",
+                "comment_id": "comment-1",
+                "username": "example_user",
+                "user_id": "user-1",
+                "text": "How much?",
+                "source_payload": {},
+            },
+            "comment_id": "comment-1",
+            "text": "How much?",
+            "matched_keywords": ["how much"],
+            "source_type": "reply",
+            "event_sequence": 7,
+            "raw_record": {"cid": "comment-1", "text": "How much?"},
+        }
+
+        converted = stage_b._stage_c_comment(match, "123456789")
+
+        self.assertEqual(converted["video_id"], "123456789")
+        self.assertEqual(converted["comment_id"], "comment-1")
+        self.assertEqual(converted["text"], "How much?")
+        self.assertEqual(converted["username"], "example_user")
+        self.assertEqual(converted["user_id"], "user-1")
+        self.assertEqual(converted["matched_keywords"], ["how much"])
+        self.assertEqual(converted["source_type"], "reply")
+        self.assertEqual(converted["parent_comment_id"], None)
+        self.assertEqual(converted["raw_record"]["cid"], "comment-1")
+
     def test_mismatched_video_id_does_not_replace_existing_file(self):
         original = {"_campaign": {
             "campaign_id": "campaign-123",
