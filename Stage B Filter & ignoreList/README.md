@@ -69,6 +69,30 @@ responses reproduce a total that drops from 120 to 100 while the cursor is 100;
 the test verifies that the paginator continues rather than marking the scan
 complete at that point.
 
+## Malformed-record quarantine and completion gate
+
+Top-level records that are not objects, do not match the recognized TikTok
+comment schema, or have missing/invalid comment text are rejected by the
+paginator and written to a per-run JSONL quarantine file under
+`test_output/quarantine/`. The quarantine writer removes credential-like
+fields before writing source data. A quarantine write failure stops pagination
+with a resumable failure instead of silently discarding the record.
+
+Reply collection applies the same basic record/schema/text checks. Malformed
+reply records are included in the same run's quarantine file and counted in
+the run report. Missing comment IDs are counted separately for both top-level
+comments and replies; otherwise-valid matching records without IDs are retained
+in the output, but cannot be added to or excluded by the persistent Ignore List.
+
+A scan with any malformed records is not accepted as a complete collection,
+even when pagination reaches a terminal page. The matched output is still
+written for diagnosis, but `collection_complete` is false and the Ignore List
+is not advanced. This prevents a later run from treating a data-quality
+compromised scan as the baseline for already-processed comments.
+
+Regression coverage is in `tests/test_malformed_quarantine.py`. These tests
+use local fake API responses and do not contact TikTok.
+
 ## Important performance and correctness boundary
 
 The Ignore List currently filters **after TikTok pages have been fetched**.
