@@ -516,6 +516,20 @@ def save_cache(worker_id: int, video_id: str, comments: list, seen_cids: set, ba
 
 
 
+def clear_raw_collection_checkpoint(video_id: str) -> None:
+    """Remove completed raw collection data after its filtered campaign JSON is durable."""
+    normalized = str(video_id).strip()
+    if not normalized.isdigit() or not 1 <= len(normalized) <= 32:
+        raise ValueError("video_id must contain 1-32 decimal digits")
+    checkpoint = CACHE_DIR / f"tiktok_{normalized}.json"
+    previous = checkpoint.with_name(checkpoint.name + ".previous.json")
+    for path in (checkpoint, previous):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+
+
 def export_run_results(results: list, run_id: str | None = None, run_metadata: dict | None = None) -> dict:
 
     """Create immutable JSON/CSV/summary artifacts for one completed scraper run."""
