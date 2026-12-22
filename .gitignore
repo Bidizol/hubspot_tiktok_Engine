@@ -17,6 +17,7 @@ Content/
 data/
 cache/
 cache_raw_collection/
+stage_b_scraper/incremental_pagination_reports/
 logs/
 backups/
 *.db
