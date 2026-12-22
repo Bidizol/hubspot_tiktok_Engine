@@ -162,3 +162,26 @@ does not by itself mark collection incomplete or block the Ignore List update.
 Pagination errors, malformed records, and failed reply jobs continue to govern
 collection completeness. The diagnostics count all received reply records,
 not only keyword matches.
+
+
+## Per-video run lock
+
+Before reading the persistent Ignore List or starting any TikTok requests, the
+runner creates an exclusive lock file at
+`test_output/run_7721630935023635732.lock`. The operating-system
+`O_EXCL` create operation ensures that two instances targeting this video
+cannot both enter the collection workflow. A second instance exits with code
+3 and logs the lock owner's PID, hostname, start time and run ID.
+
+The lock is removed in a `finally` block only when its stored run ID still
+matches the current process. Lock metadata is written with owner-only file
+permissions. An existing lock is never automatically treated as stale or
+overwritten: after a crash or forced termination, first verify that the
+recorded process is no longer running, then manually remove the lock file.
+This conservative recovery avoids allowing a second scraper to overlap a
+still-running first process. The lock protects this fixed video's runner and
+its Ignore List; it is not a distributed lock across separate machines or
+different filesystems.
+
+Regression coverage is in `tests/test_video_run_lock.py`; tests use temporary
+local files and do not contact TikTok.
