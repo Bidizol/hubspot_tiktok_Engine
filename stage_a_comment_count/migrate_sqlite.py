@@ -135,7 +135,7 @@ def _backfill_ignore_list(conn: sqlite3.Connection) -> int:
     if not required.issubset(columns):
         return 0
 
-    grouped: dict[tuple[str, str], tuple[list[str], set[str]]] = {}
+    grouped: dict[tuple[str, str, str, str], tuple[list[str], set[str]]] = {}
     rows = conn.execute(
         """
         SELECT cs.portal_id, cs.campaign_id, cs.url, cs.keywords, cl.tiktok_comment_id
