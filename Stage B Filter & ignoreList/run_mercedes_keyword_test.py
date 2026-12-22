@@ -13,14 +13,15 @@ import os
 import re
 import socket
 import sys
+import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import config
-from comment_paginator import CommentPaginator, PaginatorOutcome
+from comment_paginator import CommentPaginator, PaginationStop, PaginatorOutcome
 from comment_schema import safe_source_payload
 from ignore_list_store import IgnoreListStore
 from run_checkpoint import RunCheckpoint
@@ -41,6 +42,8 @@ CAMPAIGN_SLUG = "william_last_krm"
 # Each worker paginates one parent's replies sequentially.
 REPLY_WORKERS = 2
 MAX_REPLY_PAGES_PER_PARENT = 500
+MAX_REPLY_PARENT_JOBS = 10_000
+RUN_TOTAL_TIMEOUT_SECONDS = 3_600
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 QUARANTINE_DIR = OUTPUT_DIR / "quarantine"
@@ -252,6 +255,7 @@ def collect_parent_replies(
     event_sequence: int,
     parent_page_number: int,
     expected_reply_count: int | None = None,
+    deadline_monotonic: float | None = None,
 ) -> dict:
     """Collect a parent's replies without trusting has_more=False over page data.
 
@@ -271,6 +275,24 @@ def collect_parent_replies(
 
     try:
         for reply_page_number in range(1, MAX_REPLY_PAGES_PER_PARENT + 1):
+            if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                return {
+                    "parent_comment_id": parent_comment_id,
+                    "event_sequence": event_sequence,
+                    "pages_requested": pages_requested,
+                    "records_received": records_received,
+                    "reported_total": max_reported_total,
+                    "expected_reply_count": expected_reply_count,
+                    "reply_count_diagnostics": reply_count_diagnostic(
+                        expected_reply_count, records_received, max_reported_total
+                    ),
+                    "final_cursor": cursor,
+                    "missing_comment_ids": missing_comment_ids,
+                    "malformed_records": malformed_records,
+                    "outcome": "DEFERRED",
+                    "matches": matches,
+                    "error": "run_total_time_limit_reached",
+                }
             token = token_manager.get_token()
             pages_requested += 1
             batch = adapter.fetch_reply_page(
@@ -485,6 +507,7 @@ def main() -> int:
 
 
 def _main_locked(run_id: str) -> int:
+    run_deadline = time.monotonic() + RUN_TOTAL_TIMEOUT_SECONDS
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
@@ -609,7 +632,7 @@ def _main_locked(run_id: str) -> int:
         max_comments=10_000,
         max_consecutive_empty=12,
         stalled_timeout_seconds=600,
-        elapsed_timeout_seconds=900,
+        elapsed_timeout_seconds=min(900, max(1, run_deadline - time.monotonic())),
     )
 
 
@@ -647,6 +670,8 @@ def _main_locked(run_id: str) -> int:
 
         reply_count = normalized.get("reply_count")
         if isinstance(reply_count, int) and reply_count > 0:
+            if len(reply_parent_jobs) >= MAX_REPLY_PARENT_JOBS:
+                raise PaginationStop("max_reply_parent_jobs_reached")
             parent_id = normalized.get("comment_id")
             if parent_id:
                 # Queue the parent durably; reply requests start after top-level
@@ -712,30 +737,108 @@ def _main_locked(run_id: str) -> int:
             if item["event_sequence"] not in completed_reply_sequences
         ]
 
+        pending_iter = iter(pending_reply_jobs)
         with ThreadPoolExecutor(
             max_workers=REPLY_WORKERS,
             thread_name_prefix="reply-worker",
         ) as reply_pool:
-            future_to_job = {
-                reply_pool.submit(
-                    collect_parent_replies,
-                    adapter=adapter,
-                    token_manager=token_manager,
-                    parent_comment_id=job["parent_comment_id"],
-                    event_sequence=job["event_sequence"],
-                    parent_page_number=job["parent_page_number"],
-                    expected_reply_count=job.get("expected_reply_count"),
-                ): job
-                for job in pending_reply_jobs
-            }
-            for future in as_completed(future_to_job):
-                reply_result = future.result()
+            in_flight = {}
+            exhausted = False
+            while in_flight or not exhausted:
+                remaining = run_deadline - time.monotonic()
+                while not exhausted and len(in_flight) < REPLY_WORKERS and remaining > 0:
+                    try:
+                        job = next(pending_iter)
+                    except StopIteration:
+                        exhausted = True
+                        break
+                    future = reply_pool.submit(
+                        collect_parent_replies,
+                        adapter=adapter,
+                        token_manager=token_manager,
+                        parent_comment_id=job["parent_comment_id"],
+                        event_sequence=job["event_sequence"],
+                        parent_page_number=job["parent_page_number"],
+                        expected_reply_count=job.get("expected_reply_count"),
+                        deadline_monotonic=run_deadline,
+                    )
+                    in_flight[future] = job
+                    remaining = run_deadline - time.monotonic()
+
+                if not in_flight:
+                    break
+                remaining = max(0.0, run_deadline - time.monotonic())
+                done, _ = wait(
+                    tuple(in_flight),
+                    timeout=remaining,
+                    return_when=FIRST_COMPLETED,
+                )
+                if not done:
+                    logging.warning(
+                        "Run time budget reached; leaving unscheduled reply jobs "
+                        "in the checkpoint."
+                    )
+                    break
+
+                for future in done:
+                    job = in_flight.pop(future)
+                    try:
+                        reply_result = future.result()
+                    except Exception as worker_error:
+                        reply_result = {
+                            "parent_comment_id": job["parent_comment_id"],
+                            "event_sequence": job["event_sequence"],
+                            "pages_requested": 0,
+                            "records_received": 0,
+                            "reported_total": None,
+                            "expected_reply_count": job.get("expected_reply_count"),
+                            "reply_count_diagnostics": reply_count_diagnostic(
+                                job.get("expected_reply_count"), 0, None
+                            ),
+                            "final_cursor": 0,
+                            "missing_comment_ids": 0,
+                            "malformed_records": [],
+                            "outcome": "FAILED",
+                            "matches": [],
+                            "error": f"{type(worker_error).__name__}: {worker_error}",
+                        }
+                    reply_results[:] = [
+                        item for item in reply_results
+                        if item.get("event_sequence") != reply_result.get("event_sequence")
+                    ]
+                    reply_results.append(reply_result)
+                    save_checkpoint()
+
+            # Drain only the at-most-two already-running requests. Each worker
+            # checks the shared deadline before starting another reply page.
+            for future, job in list(in_flight.items()):
+                try:
+                    reply_result = future.result()
+                except Exception as worker_error:
+                    reply_result = {
+                        "parent_comment_id": job["parent_comment_id"],
+                        "event_sequence": job["event_sequence"],
+                        "pages_requested": 0,
+                        "records_received": 0,
+                        "reported_total": None,
+                        "expected_reply_count": job.get("expected_reply_count"),
+                        "reply_count_diagnostics": reply_count_diagnostic(
+                            job.get("expected_reply_count"), 0, None
+                        ),
+                        "final_cursor": 0,
+                        "missing_comment_ids": 0,
+                        "malformed_records": [],
+                        "outcome": "FAILED",
+                        "matches": [],
+                        "error": f"{type(worker_error).__name__}: {worker_error}",
+                    }
                 reply_results[:] = [
                     item for item in reply_results
                     if item.get("event_sequence") != reply_result.get("event_sequence")
                 ]
                 reply_results.append(reply_result)
                 save_checkpoint()
+
     else:
         logging.warning(
             "Top-level pagination is incomplete; reply jobs remain queued in the checkpoint."
