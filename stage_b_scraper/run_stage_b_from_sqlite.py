@@ -491,6 +491,7 @@ def run(args) -> int:
             )
             scope_payload = json.dumps(
                 {
+                    "portal_id": str(campaign["portal_id"]),
                     "campaign_id": str(campaign["campaign_id"]),
                     "video_id": video_id,
                     "keywords": keywords,
