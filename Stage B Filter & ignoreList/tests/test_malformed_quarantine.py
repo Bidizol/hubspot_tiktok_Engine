@@ -45,7 +45,7 @@ def make_paginator(monkeypatch, first_page):
 
 def test_malformed_record_is_quarantined_and_blocks_collection_completion(tmp_path, monkeypatch):
     paginator = make_paginator(monkeypatch, {
-        "comments": [{"cid": "bad-1", "text": None}],
+        "comments": [{"cid": "bad-1", "text": None}, {"cid": "good-1", "text": "unmatched"}],
         "has_more": False,
         "next_cursor": 50,
         "reported_total": None,
@@ -84,7 +84,7 @@ def test_malformed_record_is_quarantined_and_blocks_collection_completion(tmp_pa
 
 def test_quarantine_write_failure_prevents_completion(monkeypatch):
     paginator = make_paginator(monkeypatch, {
-        "comments": [{"cid": "bad-2", "text": None}],
+        "comments": [{"cid": "bad-2", "text": None}, {"cid": "good-2", "text": "unmatched"}],
         "has_more": False,
         "next_cursor": 50,
         "reported_total": None,
