@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib
 import importlib.util
 import json
 import math
@@ -18,6 +19,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+from ignore_list_store import load_processed_comment_ids
+from keyword_matching import parse_keywords
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,7 +147,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     base_sql = """
-        SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
+        SELECT campaign_id, portal_id, name, url, keywords, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
@@ -401,7 +405,15 @@ def run(args) -> int:
             print("Stage B: no pending or failed campaigns.")
             return 0
 
-        engine = load_engine(args.data_dir)
+        if args.data_dir:
+            data_root = Path(args.data_dir).expanduser().resolve()
+            os.environ["CACHE_DIR"] = str(data_root / "cache")
+            os.environ["OUTPUT_DIR"] = str(data_root / "results")
+            os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
+            os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
+        sys.path.insert(0, str(STAGE_B_DIR))
+        sys.path.insert(0, str(ROOT))
+        filter_collection = importlib.import_module("filter_collection")
         failures = 0
         stage_c_failures = 0
 
@@ -421,35 +433,42 @@ def run(args) -> int:
             )
 
             try:
-                # Production Stage B now uses the tested weekend raw/no-dedupe
-                # collection mode with the same limits and one-worker execution.
-                result, comment_limit = scrape_with_raw_collection(
-                    engine, video_id, author, run_id, target_count
+                keywords = parse_keywords(campaign["keywords"])
+                if not keywords:
+                    raise RuntimeError("Campaign has no valid configured keywords")
+                ignore_ids = load_processed_comment_ids(
+                    conn,
+                    str(campaign["portal_id"]),
+                    str(campaign["campaign_id"]),
+                    str(video_id),
+                    keywords,
                 )
-                video_results = result.get("results") or []
-                if len(video_results) != 1:
-                    raise RuntimeError("Scraper returned an unexpected number of video results")
-                video_result = video_results[0]
-                if video_result.get("collection_mode") != "raw_no_dedupe":
-                    raise RuntimeError("Scraper did not activate raw_no_dedupe collection mode")
-                raw_retained = int(video_result.get("raw_records_retained") or 0)
-                if raw_retained != int(video_result.get("total_comments") or 0):
-                    raise RuntimeError("Raw collection retention count does not match collected comment count")
-                reply_errors = int(video_result.get("reply_parent_errors") or 0)
-                if reply_errors:
-                    raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
-                if video_result.get("status") != "completed" or result.get("interrupted"):
-                    detail = (
-                        video_result.get("stop_reason")
-                        or video_result.get("error_code")
-                        or video_result.get("status")
-                        or "unknown scraper outcome"
+                campaign_results_dir = (
+                    Path(args.data_dir).expanduser().resolve() / "results" / str(campaign["campaign_id"])
+                    if args.data_dir else STAGE_B_DIR / "results" / str(campaign["campaign_id"])
+                )
+                run_exit_code, result, run_output = filter_collection.run_campaign(
+                    video_url=str(campaign["url"]),
+                    video_id=video_id,
+                    author=author,
+                    keywords=tuple(keywords),
+                    ignore_ids=ignore_ids,
+                    output_dir=campaign_results_dir,
+                )
+                reply_collection = result.get("reply_collection") or {}
+                if run_exit_code != 0 or result.get("pagination_outcome") != "COMPLETE" or not reply_collection.get("complete"):
+                    raise RuntimeError(
+                        "Filter collection did not complete: "
+                        f"pagination={result.get('pagination_outcome')}, "
+                        f"reply_complete={reply_collection.get('complete')}, "
+                        f"reply_errors={reply_collection.get('parents_failed')}"
                     )
-                    raise RuntimeError(f"Scrape did not complete: {detail}")
-
-                outputs = result.get("outputs") or {}
+                normalized_comments = [
+                    item["normalized"] for item in result.get("comments", [])
+                    if isinstance(item, dict) and isinstance(item.get("normalized"), dict)
+                ]
                 output_file, actual_comment_count = persist_campaign_json(
-                    video_result, campaign, video_id, target_count
+                    {"comments": normalized_comments}, campaign, video_id, target_count
                 )
 
                 current = conn.execute(
@@ -473,10 +492,12 @@ def run(args) -> int:
                 )
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={final_status} raw_records_retained={actual_comment_count} "
-                    f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
-                    f"collection_mode=raw_no_dedupe output={output_file} "
-                    f"run_summary={outputs.get('summary_path')}"
+                    f"status={final_status} keyword_matches_retained={actual_comment_count} "
+                    f"ignore_list_ids_loaded={len(ignore_ids)} "
+                    f"top_level_matches={result.get('top_level_matches_retained')} "
+                    f"reply_matches={result.get('reply_matches_retained')} "
+                    f"public_count_at_scrape={target_count} output={output_file} "
+                    f"scraper_report={run_output}"
                 )
 
                 if args.stage_c_after_each and final_status == "completed":
