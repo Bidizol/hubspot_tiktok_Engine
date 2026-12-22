@@ -1650,13 +1650,6 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
         "STAGE_B_COLLECT_REPLIES"
     ) == "1":
         top_level_snapshot = list(all_comments)
-        known_ids = {
-            str(item.get("comment_id"))
-            for item in all_comments
-            if isinstance(item, dict)
-            and item.get("comment_id") not in (None, "")
-        }
-
         parents = []
         for item in top_level_snapshot:
             if not isinstance(item, dict):
@@ -1692,13 +1685,9 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
             f"{len(parents)} parent comments have replies."
         )
 
-        reply_parent_diagnostics = []
-        reply_malformed_records = 0
-        reply_missing_comment_ids = 0
-        reply_queue_limit_reached = False
-
         for parent_job in parents:
             if run_control.stop_event.is_set():
+                reply_parent_errors += 1
                 break
 
             parent_id = parent_job["parent_comment_id"]
