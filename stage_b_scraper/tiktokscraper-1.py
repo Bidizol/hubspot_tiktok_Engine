@@ -1702,7 +1702,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
 
 
 
-    # Weekend Testing only: collect replies after top-level pagination.
+    # Production campaign mode: collect replies after top-level pagination.
     reply_records_retained = 0
     duplicate_reply_ids_skipped = 0
     reply_parent_errors = 0
@@ -1750,7 +1750,7 @@ def _scrape_video_comments_locked(video_id: str, video_author: str, worker_id: i
                 })
 
         safe_print(
-            f" [W{worker_id}] WEEKEND REPLIES: "
+            f" [W{worker_id}] REPLY COLLECTION: "
             f"{len(parents)} parent comments have replies."
         )
 
