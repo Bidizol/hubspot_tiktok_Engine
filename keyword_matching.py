@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 
 def parse_keywords(raw: str | None) -> list[str]:
@@ -21,17 +22,21 @@ def parse_keywords(raw: str | None) -> list[str]:
     return result
 
 
+def _normalize_for_matching(value: str) -> str:
+    """Apply the standalone filter's Unicode, case, and whitespace rules."""
+    return " ".join(unicodedata.normalize("NFKC", value).split()).casefold()
+
+
 def matching_keywords(text: str, keywords: list[str]) -> list[str]:
-    """Match whole words or phrases, not arbitrary substrings."""
-    folded = text.casefold()
+    """Match configured words/phrases as normalized literal substrings.
+
+    Punctuation and emoji remain literal. Matching is case-insensitive,
+    Unicode NFKC-normalized, and tolerant of repeated whitespace.
+    """
+    normalized_text = _normalize_for_matching(text)
     matched: list[str] = []
     for keyword in keywords:
-        tokens = keyword.casefold().split()
-        if not tokens:
-            continue
-        pattern = re.compile(
-            r"(?<!\w)" + r"\s+".join(re.escape(token) for token in tokens) + r"(?!\w)"
-        )
-        if pattern.search(folded):
+        normalized_keyword = _normalize_for_matching(keyword)
+        if normalized_keyword and normalized_keyword in normalized_text:
             matched.append(keyword)
     return matched
