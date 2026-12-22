@@ -139,3 +139,80 @@ def test_quarantine_writer_removes_sensitive_fields(tmp_path):
     stored = json.loads(path.read_text(encoding="utf-8").strip())
     assert stored["record"]["cid"] == "bad-3"
     assert "msToken" not in stored["record"]
+
+def test_malformed_reply_record_is_reported_and_blocks_completion(monkeypatch):
+    adapter = runner.TikTokAdapter(
+        transport=runner.HTTPTransport(),
+        video_id="7721630935023635732",
+        run_id="malformed-reply-test",
+    )
+    batches = [
+        {"comments": [None, {"cid": "reply-1", "text": "William"}],
+         "has_more": False, "next_cursor": 20, "reported_total": None, "error": None},
+        {"comments": [], "has_more": False, "next_cursor": 20,
+         "reported_total": None, "error": None},
+    ]
+
+    def fake_reply_page(*, parent_comment_id, cursor, token):
+        return batches.pop(0)
+
+    monkeypatch.setattr(adapter, "fetch_reply_page", fake_reply_page)
+
+    class TokenManager:
+        def get_token(self):
+            return "local-test-token"
+
+    result = runner.collect_parent_replies(
+        adapter=adapter,
+        token_manager=TokenManager(),
+        parent_comment_id="parent-1",
+        event_sequence=1,
+        parent_page_number=1,
+    )
+
+    assert result["outcome"] == "COMPLETE"
+    assert len(result["malformed_records"]) == 1
+    assert result["malformed_records"][0]["reason"] == "comment_record_not_object"
+    assert len(result["matches"]) == 1
+    assert not runner.collection_is_complete(
+        runner.PaginatorOutcome.COMPLETE,
+        [],
+        len(result["malformed_records"]),
+        len(result["malformed_records"]),
+    )
+
+
+def test_reply_without_comment_id_is_counted_and_match_is_retained(monkeypatch):
+    adapter = runner.TikTokAdapter(
+        transport=runner.HTTPTransport(),
+        video_id="7721630935023635732",
+        run_id="reply-missing-id-test",
+    )
+    batches = [
+        {"comments": [{"text": "William please"}],
+         "has_more": False, "next_cursor": 20, "reported_total": None, "error": None},
+        {"comments": [], "has_more": False, "next_cursor": 20,
+         "reported_total": None, "error": None},
+    ]
+
+    def fake_reply_page(*, parent_comment_id, cursor, token):
+        return batches.pop(0)
+
+    monkeypatch.setattr(adapter, "fetch_reply_page", fake_reply_page)
+
+    class TokenManager:
+        def get_token(self):
+            return "local-test-token"
+
+    result = runner.collect_parent_replies(
+        adapter=adapter,
+        token_manager=TokenManager(),
+        parent_comment_id="parent-2",
+        event_sequence=2,
+        parent_page_number=1,
+    )
+
+    assert result["outcome"] == "COMPLETE"
+    assert result["missing_comment_ids"] == 1
+    assert len(result["matches"]) == 1
+    assert result["matches"][0]["comment_id"] is None
