@@ -24,11 +24,13 @@ from platform_adapters import TikTokAdapter
 from token_manager import TokenManager
 
 
-# Fixed test scope: do not accept a campaign list or alternate URL.
-VIDEO_URL = "https://www.tiktok.com/@techlunar/video/7687260350688857377"
-VIDEO_ID = "7687260350688857377"
-KEYWORDS = ("Samsung",)
-AUTHOR = "techlunar"
+# Fixed isolated test target: William Last KRM.
+CAMPAIGN_NAME = "William Last KRM"
+VIDEO_URL = "https://www.tiktok.com/@williamlast_krm/video/7721630935023635732"
+VIDEO_ID = "7721630935023635732"
+KEYWORDS = ("William", "bye", "😂", "i love")
+AUTHOR = "williamlast_krm"
+CAMPAIGN_SLUG = "william_last_krm"
 
 # One top-level request can run alongside at most two reply requests.
 # Each worker paginates one parent's replies sequentially.
@@ -36,7 +38,7 @@ REPLY_WORKERS = 2
 MAX_REPLY_PAGES_PER_PARENT = 500
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
-IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_samsung.json"
+IGNORE_LIST_PATH = OUTPUT_DIR / f"ignore_list_{VIDEO_ID}_{CAMPAIGN_SLUG}.json"
 
 
 def load_ignore_ids() -> set[str]:
@@ -74,19 +76,30 @@ def save_ignore_ids(comment_ids: set[str]) -> None:
 
 def validate_fixed_target() -> None:
     parsed = urlsplit(VIDEO_URL)
-    match = re.fullmatch(r"/@techlunar/video/(\d+)", parsed.path)
+    match = re.fullmatch(r"/@([^/]+)/video/(\d+)", parsed.path)
     if parsed.scheme != "https" or parsed.hostname != "www.tiktok.com":
-        raise ValueError("The fixed target must remain the Galaxy S26 Ultra TikTok URL.")
-    if not match or match.group(1) != VIDEO_ID:
-        raise ValueError("The fixed URL and video ID do not match.")
+        raise ValueError("The test target must be a valid public TikTok video URL.")
+    if not match or match.group(1) != AUTHOR or match.group(2) != VIDEO_ID:
+        raise ValueError("The fixed TikTok URL, author, and video ID do not match.")
+    if not KEYWORDS or any(not isinstance(keyword, str) or not keyword.strip() for keyword in KEYWORDS):
+        raise ValueError("At least one non-empty keyword, phrase, or sentence is required.")
 
 
 def find_keyword_matches(comment_text: str) -> list[str]:
-    """Return configured phrases found in a comment, ignoring case/whitespace."""
-    normalized_text = " ".join(comment_text.split()).casefold()
+    """Match words, phrases, sentences, or emoji as literal substrings.
+
+    Matching is Unicode-normalized, case-insensitive, and whitespace-tolerant.
+    Punctuation and emoji remain literal; no regex syntax is required.
+    """
+    import unicodedata
+
+    normalized_text = " ".join(
+        unicodedata.normalize("NFKC", comment_text).split()
+    ).casefold()
     return [
         keyword for keyword in KEYWORDS
-        if " ".join(keyword.split()).casefold() in normalized_text
+        if " ".join(unicodedata.normalize("NFKC", keyword).split()).casefold()
+        in normalized_text
     ]
 
 
@@ -236,7 +249,7 @@ def main() -> int:
     adapter = TikTokAdapter(
         transport=transport,
         video_id=VIDEO_ID,
-        run_id="galaxy-s26-ultra-samsung-" + uuid.uuid4().hex,
+        run_id="william-last-krm-" + uuid.uuid4().hex,
     )
     paginator = CommentPaginator(
         video_id=VIDEO_ID,
@@ -313,7 +326,7 @@ def main() -> int:
 
         return True
 
-    logging.info("Starting fixed target: %s", VIDEO_URL)
+    logging.info("Starting campaign: %s | %s", CAMPAIGN_NAME, VIDEO_URL)
     logging.info("Keyword filters: %r (case-insensitive)", KEYWORDS)
     logging.info(
         "Reply collection: enabled, workers=%d, per-parent pagination sequential",
@@ -399,12 +412,13 @@ def main() -> int:
     )
 
     payload = {
-        "test": "standalone_galaxy_s26_ultra_keyword_filter_with_replies",
+        "test": "standalone_campaign_keyword_filter_with_replies",
+        "campaign_name": CAMPAIGN_NAME,
         "video_url": VIDEO_URL,
         "video_id": VIDEO_ID,
         "author": AUTHOR,
         "keywords": list(KEYWORDS),
-        "matching_rule": "case-insensitive phrase substring after whitespace normalization",
+        "matching_rule": "Unicode NFKC-normalized, case-insensitive literal substring; whitespace normalized; supports words, phrases, sentences, and emoji",
         "collection_model": {
             "top_level_pagination": "sequential",
             "reply_collection": "concurrent across parent comments; sequential within each parent",
@@ -442,7 +456,7 @@ def main() -> int:
     }
 
     output_path = OUTPUT_DIR / (
-        "galaxy_s26_ultra_samsung_with_replies_"
+        "william_last_krm_keyword_matches_with_replies_"
         + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + ".json"
     )
