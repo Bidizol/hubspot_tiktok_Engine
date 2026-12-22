@@ -117,12 +117,31 @@ def parse_has_more(value: object) -> bool:
 
 
 def parse_next_cursor(value: object, current_cursor: int) -> int:
+    """Accept only a strictly advancing, non-negative TikTok reply cursor."""
     if isinstance(value, bool):
         raise ValueError("Reply API returned an invalid cursor")
     if isinstance(value, str) and value.strip().isdigit():
         value = int(value.strip())
-    if not isinstance(value, int) or value <= current_cursor:
+    if (
+        not isinstance(value, int)
+        or value < 0
+        or value <= current_cursor
+        or value > (2 ** 63) - 1
+    ):
         raise ValueError("Reply API cursor did not advance")
+    return value
+
+
+def parse_reported_reply_total(value: object) -> int | None:
+    """Normalize the optional reply total without trusting malformed values."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Reply API returned an invalid reported total")
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if not isinstance(value, int) or value < 0:
+        raise ValueError("Reply API returned an invalid reported total")
     return value
 
 
@@ -134,11 +153,18 @@ def collect_parent_replies(
     event_sequence: int,
     parent_page_number: int,
 ) -> dict:
-    """Fetch every reply page for one parent, sequentially and independently."""
+    """Collect a parent's replies without trusting has_more=False over page data.
+
+    TikTok can return records while provisionally reporting has_more=False.
+    Such a page is not terminal: continue only when its cursor advances.
+    A reported total beyond the current offset is also evidence that another
+    page may exist. Never guess a cursor when the API omits or repeats it.
+    """
     cursor = 0
     seen_cursors = {cursor}
     pages_requested = 0
     records_received = 0
+    max_reported_total: int | None = None
     matches: list[dict] = []
 
     try:
@@ -158,6 +184,13 @@ def collect_parent_replies(
             records = batch.get("comments")
             if not isinstance(records, list):
                 raise ValueError("Reply API comments field was not a list")
+
+            reported_total = parse_reported_reply_total(batch.get("reported_total"))
+            if reported_total is not None:
+                max_reported_total = (
+                    reported_total if max_reported_total is None
+                    else max(max_reported_total, reported_total)
+                )
 
             records_received += len(records)
             for record_index, source_record in enumerate(records):
@@ -194,16 +227,30 @@ def collect_parent_replies(
                 })
 
             has_more = parse_has_more(batch.get("has_more", 0))
-            if not has_more:
+            should_continue = (
+                has_more
+                or bool(records)
+                or (
+                    max_reported_total is not None
+                    and max_reported_total > cursor
+                )
+            )
+
+            if not should_continue:
                 return {
                     "parent_comment_id": parent_comment_id,
                     "event_sequence": event_sequence,
                     "pages_requested": pages_requested,
                     "records_received": records_received,
+                    "reported_total": max_reported_total,
+                    "final_cursor": cursor,
+                    "outcome": "COMPLETE",
                     "matches": matches,
                     "error": None,
                 }
 
+            # A non-empty page with has_more=False is still data, not a
+            # terminal page. It must provide a valid advancing cursor.
             next_cursor = parse_next_cursor(batch.get("next_cursor"), cursor)
             if next_cursor in seen_cursors:
                 raise ValueError("Reply pagination repeated a cursor")
@@ -220,6 +267,9 @@ def collect_parent_replies(
             "event_sequence": event_sequence,
             "pages_requested": pages_requested,
             "records_received": records_received,
+            "reported_total": max_reported_total,
+            "final_cursor": cursor,
+            "outcome": "FAILED",
             "matches": matches,
             "error": f"{type(error).__name__}: {error}",
         }
