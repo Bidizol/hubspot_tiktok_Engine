@@ -499,6 +499,12 @@ def run(args) -> int:
                 reply_errors = int(video_result.get("reply_parent_errors") or 0)
                 if reply_errors:
                     raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
+                if video_result.get("reply_malformed_records"):
+                    raise RuntimeError(
+                        f"Reply collection quarantined {video_result['reply_malformed_records']} malformed record(s)"
+                    )
+                if video_result.get("reply_queue_limit_reached"):
+                    raise RuntimeError("Reply-parent queue limit reached; campaign collection is incomplete")
                 pagination_metrics = video_result.get("pagination_metrics") or {}
                 malformed_count = int(
                     pagination_metrics.get("malformed_rejected")
