@@ -81,6 +81,20 @@ def require_schema(conn: sqlite3.Connection) -> None:
             + ". Run stage_a_comment_count/migrate_sqlite.py --db <database> --apply first."
         )
 
+    ignore_tables = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    required_ignore_tables = {"ignore_list_scopes", "ignore_list_comment_ids"}
+    missing_ignore_tables = sorted(required_ignore_tables - ignore_tables)
+    if missing_ignore_tables:
+        raise RuntimeError(
+            "SQLite Ignore List schema is missing: "
+            + ", ".join(missing_ignore_tables)
+            + ". Apply schema migration v3 before running Stage B."
+        )
+
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     base_sql = """
@@ -352,7 +366,6 @@ def run(args) -> int:
         sys.path.insert(0, str(STAGE_B_DIR))
         sys.path.insert(0, str(ROOT))
         filter_collection = importlib.import_module("filter_collection")
-        failures = 0
         stage_c_failures = 0
 
         for index, campaign in enumerate(queue, 1):
