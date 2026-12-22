@@ -31,7 +31,15 @@ The first command is plan-only. Back up and review the database before applying 
 
 Raw collection checkpoints are isolated under `stage_b_scraper/cache_raw_collection/`, scoped by portal, campaign, video, keyword list and public-count target. Top-level pages are checkpointed atomically and can resume after interruption. Reply results are committed to the checkpoint only after all reply parents complete; if reply collection fails or is interrupted, Stage B replays the reply stage from the durable top-level checkpoint. After the filtered campaign JSON and campaign status are committed, the temporary raw checkpoint is removed. It is not a permanent comment archive. If malformed records are quarantined, the run remains incomplete and its checkpoint is retained; inspect the quarantine first, stop the runner, then deliberately clear only that campaign/video scope's raw checkpoint before a fresh collection. Never clear the Ignore List or campaign database to recover a scraper checkpoint.
 
-Keyword filtering and Ignore List exclusion occur after TikTok collection. They reduce retained JSON and repeated Stage C work, but do not reduce TikTok API page requests. Safe incremental early stopping is a separate follow-up and must not be enabled until pagination order has been verified.
+Keyword filtering and Ignore List exclusion occur after TikTok collection. They reduce retained JSON and repeated Stage C work, but do not reduce TikTok API page requests.
+
+### Incremental pagination verification (diagnostics only)
+
+The runner records aggregate ordering evidence after a complete top-level and reply collection in `incremental_pagination_reports/`. Reports contain campaign/video identity and counts only; they do not contain comment text or comment IDs. They are excluded from Git.
+
+For top-level comments and each reply-parent group independently, the diagnostic checks whether any new keyword-matching record appears after the first already-processed matching ID. Such a record makes early stopping unsafe for that observed sequence. Missing IDs after a known boundary and reply records without a parent scope also prevent a positive result. A sequence with no known matching ID is inconclusive, not safe.
+
+A result of `candidate_safe_for_observed_run_only` is not proof of stable ordering. It only means no counterexample was observed in that completed run. Early stopping remains disabled. Before considering it, collect at least three consecutive successful live runs on more than one video, including substantial reply activity, and inspect every report. Any unsafe or inconclusive result means no early stopping. Even repeated clean observations do not establish a TikTok API ordering guarantee; a separate design review and explicit approval are required before changing pagination behaviour.
 
 ## Current output
 
