@@ -683,39 +683,44 @@ def _main_locked(run_id: str) -> int:
     if result.outcome == PaginatorOutcome.COMPLETE:
         save_checkpoint(top_level_complete=True)
 
-    completed_reply_sequences = {
-        item.get("event_sequence") for item in reply_results
-        if item.get("outcome") == "COMPLETE"
-    }
-    pending_reply_jobs = [
-        item for item in reply_parent_jobs
-        if item["event_sequence"] not in completed_reply_sequences
-    ]
-
-    with ThreadPoolExecutor(
-        max_workers=REPLY_WORKERS,
-        thread_name_prefix="reply-worker",
-    ) as reply_pool:
-        future_to_job = {
-            reply_pool.submit(
-                collect_parent_replies,
-                adapter=adapter,
-                token_manager=token_manager,
-                parent_comment_id=job["parent_comment_id"],
-                event_sequence=job["event_sequence"],
-                parent_page_number=job["parent_page_number"],
-                expected_reply_count=job.get("expected_reply_count"),
-            ): job
-            for job in pending_reply_jobs
+    if result.outcome == PaginatorOutcome.COMPLETE:
+        completed_reply_sequences = {
+            item.get("event_sequence") for item in reply_results
+            if item.get("outcome") == "COMPLETE"
         }
-        for future in as_completed(future_to_job):
-            reply_result = future.result()
-            reply_results[:] = [
-                item for item in reply_results
-                if item.get("event_sequence") != reply_result.get("event_sequence")
-            ]
-            reply_results.append(reply_result)
-            save_checkpoint()
+        pending_reply_jobs = [
+            item for item in reply_parent_jobs
+            if item["event_sequence"] not in completed_reply_sequences
+        ]
+
+        with ThreadPoolExecutor(
+            max_workers=REPLY_WORKERS,
+            thread_name_prefix="reply-worker",
+        ) as reply_pool:
+            future_to_job = {
+                reply_pool.submit(
+                    collect_parent_replies,
+                    adapter=adapter,
+                    token_manager=token_manager,
+                    parent_comment_id=job["parent_comment_id"],
+                    event_sequence=job["event_sequence"],
+                    parent_page_number=job["parent_page_number"],
+                    expected_reply_count=job.get("expected_reply_count"),
+                ): job
+                for job in pending_reply_jobs
+            }
+            for future in as_completed(future_to_job):
+                reply_result = future.result()
+                reply_results[:] = [
+                    item for item in reply_results
+                    if item.get("event_sequence") != reply_result.get("event_sequence")
+                ]
+                reply_results.append(reply_result)
+                save_checkpoint()
+    else:
+        logging.warning(
+            "Top-level pagination is incomplete; reply jobs remain queued in the checkpoint."
+        )
 
     reply_matches = [
         match
@@ -860,7 +865,7 @@ def _main_locked(run_id: str) -> int:
         "pages": page_summaries,
         "reply_collection": {
             "complete": reply_collection_complete,
-            "parents_scheduled": len(reply_futures),
+            "parents_scheduled": len(reply_parent_jobs),
             "parents_failed": len(reply_errors),
             "reply_pages_requested": reply_pages_requested,
             "reply_records_received": reply_records_received,
