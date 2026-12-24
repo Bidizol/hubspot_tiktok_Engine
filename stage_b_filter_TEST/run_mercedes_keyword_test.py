@@ -236,7 +236,7 @@ def main() -> int:
         transport=transport,
         adapter=adapter,
         max_batches=500,
-        max_comments=100_000,
+        max_comments=10_000,
         max_consecutive_empty=12,
         stalled_timeout_seconds=600,
         elapsed_timeout_seconds=900,
