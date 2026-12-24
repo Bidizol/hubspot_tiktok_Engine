@@ -37,7 +37,7 @@ class TikTokAdapter(PlatformAdapter):
 
     def fetch_page(self, *, cursor: int, token: str) -> Dict[str, Any]:
         query = urlencode({
-            "aid": "1988", "aweme_id": self.video_id, "count": "100",
+            "aid": "1988", "aweme_id": self.video_id, "count": "50",
             "cursor": str(cursor), "msToken": token,
         })
         url = "https://www.tiktok.com/api/comment/list/?" + query
@@ -115,7 +115,7 @@ class TikTokAdapter(PlatformAdapter):
             "has_more": data.get("has_more"),
             "next_cursor": data.get("cursor"),
             "reported_total": reported_total,
-            "page_size": 100,
+            "page_size": 50,
             "response_keys": sorted(str(key) for key in data.keys()),
             "error": None,
         }
