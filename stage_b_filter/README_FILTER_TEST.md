@@ -1,9 +1,9 @@
-# Stage B Filter — Galaxy S26 Ultra keyword test with replies
+# Stage B Filter — Williamlast KRM keyword test with replies
 
 This temporary, isolated experiment is restricted to one public TikTok video and a configured keyword list:
 
-- URL: https://www.tiktok.com/@techlunar/video/7687260350688857377
-- Keywords: \`Samsung\` (case-insensitive phrase substring; repeated whitespace is normalized)
+- URL: https://www.tiktok.com/@williamlast_krm/video/7721630935023635732
+- Keywords: \`william, i love, 😁\` (case-insensitive phrase substring; repeated whitespace is normalized)
 
 ## Run
 
@@ -40,7 +40,7 @@ The maximum request concurrency is therefore one top-level request plus two repl
 
 The combined matched-only JSON is written to:
 
-\`stage_b_filter/test_output/galaxy_s26_ultra_samsung_with_replies_<UTC timestamp>.json\`
+\`stage_b_filter/test_output/williamlast_krm_keyword_matches_with_replies_<UTC timestamp>.json\`
 
 It reports top-level pagination metrics separately from reply metrics, including scheduled parent jobs, reply pages requested, reply records received, matching replies retained, and failures.
 

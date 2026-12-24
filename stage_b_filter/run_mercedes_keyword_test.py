@@ -25,10 +25,10 @@ from token_manager import TokenManager
 
 
 # Fixed test scope: do not accept a campaign list or alternate URL.
-VIDEO_URL = "https://www.tiktok.com/@techlunar/video/7687260350688857377"
-VIDEO_ID = "7687260350688857377"
-KEYWORDS = ("Samsung",)
-AUTHOR = "techlunar"
+VIDEO_URL = "https://www.tiktok.com/@williamlast_krm/video/7721630935023635732"
+VIDEO_ID = "7721630935023635732"
+KEYWORDS = ("william", "i love", "😁")
+AUTHOR = "williamlast_krm"
 
 # One top-level request can run alongside at most two reply requests.
 # Each worker paginates one parent's replies sequentially.
@@ -40,9 +40,9 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 
 def validate_fixed_target() -> None:
     parsed = urlsplit(VIDEO_URL)
-    match = re.fullmatch(r"/@techlunar/video/(\d+)", parsed.path)
+    match = re.fullmatch(r"/@williamlast_krm/video/(\d+)", parsed.path)
     if parsed.scheme != "https" or parsed.hostname != "www.tiktok.com":
-        raise ValueError("The fixed target must remain the Galaxy S26 Ultra TikTok URL.")
+        raise ValueError("The fixed target must remain the configured Williamlast KRM TikTok URL.")
     if not match or match.group(1) != VIDEO_ID:
         raise ValueError("The fixed URL and video ID do not match.")
 
@@ -200,7 +200,7 @@ def main() -> int:
     adapter = TikTokAdapter(
         transport=transport,
         video_id=VIDEO_ID,
-        run_id="galaxy-s26-ultra-samsung-" + uuid.uuid4().hex,
+        run_id="williamlast-krm-keyword-test-" + uuid.uuid4().hex,
     )
     paginator = CommentPaginator(
         video_id=VIDEO_ID,
@@ -348,7 +348,7 @@ def main() -> int:
     )
 
     payload = {
-        "test": "standalone_galaxy_s26_ultra_keyword_filter_with_replies",
+        "test": "standalone_williamlast_krm_keyword_filter_with_replies",
         "video_url": VIDEO_URL,
         "video_id": VIDEO_ID,
         "author": AUTHOR,
@@ -383,7 +383,7 @@ def main() -> int:
     }
 
     output_path = OUTPUT_DIR / (
-        "galaxy_s26_ultra_samsung_with_replies_"
+        "williamlast_krm_keyword_matches_with_replies_"
         + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + ".json"
     )
