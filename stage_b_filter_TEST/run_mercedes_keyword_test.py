@@ -101,6 +101,17 @@ def parse_has_more(value: object) -> bool:
     raise ValueError("Reply API returned invalid has_more metadata")
 
 
+def should_schedule_reply_parent(parent_id: str, scheduled_parent_ids: set[str]) -> bool:
+    """Schedule one reply crawl per unique TikTok parent comment ID."""
+    if not isinstance(parent_id, str) or not parent_id.strip():
+        return False
+    normalized_id = parent_id.strip()
+    if normalized_id in scheduled_parent_ids:
+        return False
+    scheduled_parent_ids.add(normalized_id)
+    return True
+
+
 def parse_next_cursor(value: object, current_cursor: int) -> int:
     if isinstance(value, bool):
         raise ValueError("Reply API returned an invalid cursor")
@@ -253,6 +264,8 @@ def main() -> int:
     reply_results: list[dict] = []
     reply_parent_missing_id: list[dict] = []
     reply_parents_scheduled = 0
+    reply_parent_jobs_suppressed_duplicates = 0
+    scheduled_reply_parent_ids: set[str] = set()
 
     def collect_completed_reply_futures(*, block: bool = False) -> None:
         if block and pending_reply_futures:
@@ -266,6 +279,7 @@ def main() -> int:
 
     def inspect_top_level_comment(source_record: dict, reply_pool) -> bool:
         nonlocal event_sequence, reply_parents_scheduled
+        nonlocal reply_parent_jobs_suppressed_duplicates
         event_sequence += 1
         current_sequence = event_sequence
         page_number = paginator.metadata.batch_number + 1
@@ -284,13 +298,13 @@ def main() -> int:
 
         if matched_keywords:
             normalized = adapter.normalize_comment(VIDEO_ID, source_record)
-            parent_id = normalized.get("comment_id")
+            parent_id = normalized.get("comment_id") or parent_id
             top_level_matches.append({
                 "event_sequence": current_sequence,
                 "page_number": page_number,
                 "source_type": "top_level",
                 "reply_page_number": 0,
-                "record_index": 0,
+                "record_index": None,
                 "matched_keywords": matched_keywords,
                 "comment_id": normalized.get("comment_id"),
                 "parent_comment_id": None,
@@ -301,19 +315,25 @@ def main() -> int:
 
         if isinstance(reply_count, int) and reply_count > 0:
             if parent_id:
-                # Bound outstanding futures without dropping any parent.
-                # Backpressure pauses top-level processing until a slot opens.
-                if len(pending_reply_futures) >= MAX_PENDING_REPLY_FUTURES:
-                    collect_completed_reply_futures(block=True)
-                pending_reply_futures.add(reply_pool.submit(
-                    collect_parent_replies,
-                    adapter=adapter,
-                    token_manager=token_manager,
-                    parent_comment_id=parent_id,
-                    event_sequence=current_sequence,
-                    parent_page_number=page_number,
-                ))
-                reply_parents_scheduled += 1
+                # Repeated top-level pages can contain the same comment ID.
+                # The reply endpoint is parent-ID scoped, so one complete crawl
+                # is sufficient for that parent within this run.
+                if not should_schedule_reply_parent(parent_id, scheduled_reply_parent_ids):
+                    reply_parent_jobs_suppressed_duplicates += 1
+                else:
+                    # Bound outstanding futures without dropping any parent.
+                    # Backpressure pauses top-level processing until a slot opens.
+                    if len(pending_reply_futures) >= MAX_PENDING_REPLY_FUTURES:
+                        collect_completed_reply_futures(block=True)
+                    pending_reply_futures.add(reply_pool.submit(
+                        collect_parent_replies,
+                        adapter=adapter,
+                        token_manager=token_manager,
+                        parent_comment_id=parent_id,
+                        event_sequence=current_sequence,
+                        parent_page_number=page_number,
+                    ))
+                    reply_parents_scheduled += 1
             else:
                 reply_parent_missing_id.append({
                     "event_sequence": current_sequence,
@@ -376,7 +396,7 @@ def main() -> int:
         item["event_sequence"],
         0 if item["source_type"] == "top_level" else 1,
         item["reply_page_number"],
-        item["record_index"],
+        item["record_index"] if item["record_index"] is not None else -1,
     ))
 
     finished_at = datetime.now(timezone.utc).isoformat()
@@ -415,6 +435,7 @@ def main() -> int:
         "reply_collection": {
             "complete": reply_collection_complete,
             "parents_scheduled": reply_parents_scheduled,
+            "duplicate_parent_jobs_suppressed": reply_parent_jobs_suppressed_duplicates,
             "parents_failed": len(reply_errors),
             "reply_pages_requested": reply_pages_requested,
             "reply_records_received": reply_records_received,
