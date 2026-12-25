@@ -1,7 +1,11 @@
 """Tests for strict reply-pagination metadata parsing."""
 
+import sys
+from pathlib import Path
+
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from run_mercedes_keyword_test import parse_has_more
 
 
