@@ -101,14 +101,14 @@ def parse_has_more(value: object) -> bool:
     raise ValueError("Reply API returned invalid has_more metadata")
 
 
-def should_schedule_reply_parent(parent_id: str, scheduled_parent_ids: set[str]) -> bool:
-    """Schedule one reply crawl per unique TikTok parent comment ID."""
+def should_schedule_reply_parent(parent_id: str, parent_states: dict[str, str]) -> bool:
+    """Allow one in-flight/successful reply crawl per ID; permit retry after failure."""
     if not isinstance(parent_id, str) or not parent_id.strip():
         return False
     normalized_id = parent_id.strip()
-    if normalized_id in scheduled_parent_ids:
+    if parent_states.get(normalized_id) in {"scheduled", "complete"}:
         return False
-    scheduled_parent_ids.add(normalized_id)
+    parent_states[normalized_id] = "scheduled"
     return True
 
 
@@ -265,7 +265,8 @@ def main() -> int:
     reply_parent_missing_id: list[dict] = []
     reply_parents_scheduled = 0
     reply_parent_jobs_suppressed_duplicates = 0
-    scheduled_reply_parent_ids: set[str] = set()
+    reply_parent_states: dict[str, str] = {}
+    reply_future_parent_ids = {}
 
     def collect_completed_reply_futures(*, block: bool = False) -> None:
         if block and pending_reply_futures:
@@ -273,7 +274,15 @@ def main() -> int:
         completed = {future for future in pending_reply_futures if future.done()}
         for future in completed:
             pending_reply_futures.remove(future)
-            reply_results.append(future.result())
+            reply_result = future.result()
+            reply_results.append(reply_result)
+            parent_id = reply_future_parent_ids.pop(future, None)
+            if parent_id:
+                if reply_result.get("error"):
+                    # A later duplicate parent record may trigger another attempt.
+                    reply_parent_states.pop(parent_id, None)
+                else:
+                    reply_parent_states[parent_id] = "complete"
     event_sequence = 0
     started_at = datetime.now(timezone.utc).isoformat()
 
@@ -318,21 +327,26 @@ def main() -> int:
                 # Repeated top-level pages can contain the same comment ID.
                 # The reply endpoint is parent-ID scoped, so one complete crawl
                 # is sufficient for that parent within this run.
-                if not should_schedule_reply_parent(parent_id, scheduled_reply_parent_ids):
+                # Harvest completed jobs before deciding whether this duplicate
+                # parent can be suppressed or should retry a failed collection.
+                collect_completed_reply_futures()
+                if not should_schedule_reply_parent(parent_id, reply_parent_states):
                     reply_parent_jobs_suppressed_duplicates += 1
                 else:
                     # Bound outstanding futures without dropping any parent.
                     # Backpressure pauses top-level processing until a slot opens.
                     if len(pending_reply_futures) >= MAX_PENDING_REPLY_FUTURES:
                         collect_completed_reply_futures(block=True)
-                    pending_reply_futures.add(reply_pool.submit(
+                    future = reply_pool.submit(
                         collect_parent_replies,
                         adapter=adapter,
                         token_manager=token_manager,
                         parent_comment_id=parent_id,
                         event_sequence=current_sequence,
                         parent_page_number=page_number,
-                    ))
+                    )
+                    pending_reply_futures.add(future)
+                    reply_future_parent_ids[future] = parent_id
                     reply_parents_scheduled += 1
             else:
                 reply_parent_missing_id.append({
@@ -425,6 +439,9 @@ def main() -> int:
             "max_pending_reply_futures": MAX_PENDING_REPLY_FUTURES,
             "max_reply_pages_per_parent": MAX_REPLY_PAGES_PER_PARENT,
             "comment_id_deduplication": False,
+            "reply_parent_job_deduplication": (
+                "suppress in-flight or successful parent crawls; retry after failure"
+            ),
         },
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
