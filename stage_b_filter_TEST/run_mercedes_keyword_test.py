@@ -268,7 +268,6 @@ def main() -> int:
     pending_reply_futures = set()
     reply_results: list[dict] = []
     reply_parent_missing_id: list[dict] = []
-    reply_parents_scheduled = 0
     reply_parent_jobs_suppressed_duplicates = 0
     reply_parent_states: dict[str, str] = {}
     reply_future_parent_ids = {}
