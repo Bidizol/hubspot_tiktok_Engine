@@ -1,61 +1,51 @@
-"""Tests for strict reply-pagination metadata parsing."""
+"""Unit tests for reply-pagination metadata and parent-job scheduling."""
 
 import sys
+import unittest
 from pathlib import Path
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from run_mercedes_keyword_test import parse_has_more, should_schedule_reply_parent
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (True, True),
-        (False, False),
-        (1, True),
-        (0, False),
-        ("1", True),
-        ("0", False),
-        ("true", True),
-        ("TRUE", True),
-        (" True ", True),
-        ("false", False),
-        ("FALSE", False),
-        (" False ", False),
-    ],
-)
-def test_parse_has_more_accepts_explicit_supported_values(value, expected):
-    assert parse_has_more(value) is expected
+class ReplyPaginationMetadataTests(unittest.TestCase):
+    def test_parse_has_more_accepts_explicit_supported_values(self):
+        cases = [
+            (True, True), (False, False), (1, True), (0, False),
+            ("1", True), ("0", False), ("true", True), ("TRUE", True),
+            (" True ", True), ("false", False), ("FALSE", False),
+            (" False ", False),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                self.assertIs(parse_has_more(value), expected)
+
+    def test_parse_has_more_rejects_missing_or_invalid_values(self):
+        for value in (None, "", " ", "yes", "no", 2, -1, 1.0, [], {}):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "invalid has_more"):
+                    parse_has_more(value)
+
+    def test_reply_parent_is_scheduled_once_while_running_or_after_success(self):
+        states = {}
+        self.assertTrue(should_schedule_reply_parent("parent-123", states))
+        self.assertEqual(states, {"parent-123": "scheduled"})
+        self.assertFalse(should_schedule_reply_parent("parent-123", states))
+
+        states["parent-123"] = "complete"
+        self.assertFalse(should_schedule_reply_parent(" parent-123 ", states))
+
+    def test_failed_reply_parent_can_be_retried(self):
+        states = {"parent-123": "scheduled"}
+        states.pop("parent-123")
+        self.assertTrue(should_schedule_reply_parent("parent-123", states))
+        self.assertEqual(states, {"parent-123": "scheduled"})
+
+    def test_reply_parent_without_id_is_not_scheduled(self):
+        for value in (None, "", "   "):
+            with self.subTest(value=value):
+                self.assertFalse(should_schedule_reply_parent(value, {}))
 
 
-@pytest.mark.parametrize("value", [None, "", " ", "yes", "no", 2, -1, 1.0, [], {}])
-def test_parse_has_more_rejects_missing_or_invalid_values(value):
-    with pytest.raises(ValueError, match="invalid has_more"):
-        parse_has_more(value)
-
-
-
-def test_reply_parent_is_scheduled_once_while_running_or_after_success():
-    states = {}
-
-    assert should_schedule_reply_parent("parent-123", states) is True
-    assert states == {"parent-123": "scheduled"}
-    assert should_schedule_reply_parent("parent-123", states) is False
-
-    states["parent-123"] = "complete"
-    assert should_schedule_reply_parent(" parent-123 ", states) is False
-
-
-def test_failed_reply_parent_can_be_retried():
-    states = {"parent-123": "scheduled"}
-    states.pop("parent-123")
-
-    assert should_schedule_reply_parent("parent-123", states) is True
-    assert states == {"parent-123": "scheduled"}
-
-
-@pytest.mark.parametrize("value", [None, "", "   "])
-def test_reply_parent_without_id_is_not_scheduled(value):
-    assert should_schedule_reply_parent(value, {}) is False
+if __name__ == "__main__":
+    unittest.main()
