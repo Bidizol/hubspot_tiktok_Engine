@@ -141,6 +141,8 @@ def collect_parent_replies(
     pages_requested = 0
     records_received = 0
     matches: list[dict] = []
+    # Diagnostic only: track reply IDs across pages for this parent.
+    seen_reply_ids: dict[str, int] = {}
 
     try:
         for reply_page_number in range(1, MAX_REPLY_PAGES_PER_PARENT + 1):
@@ -159,6 +161,44 @@ def collect_parent_replies(
             records = batch.get("comments")
             if not isinstance(records, list):
                 raise ValueError("Reply API comments field was not a list")
+
+            # Diagnostic only: capture the API page boundary without changing
+            # pagination, extraction, filtering, or retained output.
+            page_comment_ids = [
+                _source_comment_id(record.get("cid"))
+                if isinstance(record, dict) else None
+                for record in records
+            ]
+            repeated_ids = []
+            for comment_id in page_comment_ids:
+                if comment_id is None:
+                    continue
+                previous_page = seen_reply_ids.get(comment_id)
+                if previous_page is not None:
+                    repeated_ids.append({
+                        "comment_id": comment_id,
+                        "previous_page_number": previous_page,
+                    })
+                else:
+                    seen_reply_ids[comment_id] = reply_page_number
+
+            logger.info(
+                "REPLY_PAGE_DIAGNOSTIC %s",
+                json.dumps({
+                    "parent_comment_id": parent_comment_id,
+                    "reply_page_number": reply_page_number,
+                    "requested_cursor": cursor,
+                    "returned_cursor": batch.get("next_cursor"),
+                    "records_received": len(records),
+                    "first_comment_id": (
+                        page_comment_ids[0] if page_comment_ids else None
+                    ),
+                    "last_comment_id": (
+                        page_comment_ids[-1] if page_comment_ids else None
+                    ),
+                    "repeated_ids": repeated_ids,
+                }, sort_keys=True),
+            )
 
             records_received += len(records)
             for record_index, source_record in enumerate(records):
