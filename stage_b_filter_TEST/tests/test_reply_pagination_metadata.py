@@ -37,15 +37,25 @@ def test_parse_has_more_rejects_missing_or_invalid_values(value):
 
 
 
-def test_reply_parent_is_scheduled_once_per_unique_comment_id():
-    scheduled = set()
+def test_reply_parent_is_scheduled_once_while_running_or_after_success():
+    states = {}
 
-    assert should_schedule_reply_parent("parent-123", scheduled) is True
-    assert should_schedule_reply_parent("parent-123", scheduled) is False
-    assert should_schedule_reply_parent(" parent-123 ", scheduled) is False
-    assert scheduled == {"parent-123"}
+    assert should_schedule_reply_parent("parent-123", states) is True
+    assert states == {"parent-123": "scheduled"}
+    assert should_schedule_reply_parent("parent-123", states) is False
+
+    states["parent-123"] = "complete"
+    assert should_schedule_reply_parent(" parent-123 ", states) is False
+
+
+def test_failed_reply_parent_can_be_retried():
+    states = {"parent-123": "scheduled"}
+    states.pop("parent-123")
+
+    assert should_schedule_reply_parent("parent-123", states) is True
+    assert states == {"parent-123": "scheduled"}
 
 
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_reply_parent_without_id_is_not_scheduled(value):
-    assert should_schedule_reply_parent(value, set()) is False
+    assert should_schedule_reply_parent(value, {}) is False
