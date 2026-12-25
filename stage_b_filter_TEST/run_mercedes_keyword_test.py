@@ -85,15 +85,19 @@ def _source_reply_count(record: dict) -> int | None:
     return None
 
 def parse_has_more(value: object) -> bool:
-    """Parse TikTok's boolean/integer/string has_more values strictly."""
-    if value is True or (isinstance(value, int) and not isinstance(value, bool) and value == 1):
-        return True
-    if value is False or (isinstance(value, int) and not isinstance(value, bool) and value == 0):
-        return False
-    if isinstance(value, str) and value.strip() in {"1", "true", "True"}:
-        return True
-    if isinstance(value, str) and value.strip() in {"0", "false", "False", ""}:
-        return False
+    """Parse explicit TikTok has_more values without treating missing data as terminal."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value in (0, 1):
+            return bool(value)
+        raise ValueError("Reply API returned invalid has_more metadata")
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"1", "true"}:
+            return True
+        if normalized in {"0", "false"}:
+            return False
     raise ValueError("Reply API returned invalid has_more metadata")
 
 
@@ -173,7 +177,7 @@ def collect_parent_replies(
                     "normalized": normalized,
                         })
 
-            has_more = parse_has_more(batch.get("has_more", 0))
+            has_more = parse_has_more(batch.get("has_more"))
             if not has_more:
                 return {
                     "parent_comment_id": parent_comment_id,
