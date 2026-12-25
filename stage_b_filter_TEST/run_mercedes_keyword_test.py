@@ -272,6 +272,9 @@ def main() -> int:
     reply_parent_jobs_suppressed_duplicates = 0
     reply_parent_states: dict[str, str] = {}
     reply_future_parent_ids = {}
+    reply_parent_final_results: dict[str, dict] = {}
+    reply_parent_ids_seen: set[str] = set()
+    reply_jobs_scheduled = 0
 
     def collect_completed_reply_futures(*, block: bool = False) -> None:
         if block and pending_reply_futures:
@@ -283,6 +286,7 @@ def main() -> int:
             reply_results.append(reply_result)
             parent_id = reply_future_parent_ids.pop(future, None)
             if parent_id:
+                reply_parent_final_results[parent_id] = reply_result
                 if reply_result.get("error"):
                     # A later duplicate parent record may trigger another attempt.
                     reply_parent_states.pop(parent_id, None)
@@ -292,7 +296,7 @@ def main() -> int:
     started_at = datetime.now(timezone.utc).isoformat()
 
     def inspect_top_level_comment(source_record: dict, reply_pool) -> bool:
-        nonlocal event_sequence, reply_parents_scheduled
+        nonlocal event_sequence, reply_jobs_scheduled
         nonlocal reply_parent_jobs_suppressed_duplicates
         event_sequence += 1
         current_sequence = event_sequence
@@ -352,7 +356,8 @@ def main() -> int:
                     )
                     pending_reply_futures.add(future)
                     reply_future_parent_ids[future] = parent_id
-                    reply_parents_scheduled += 1
+                    reply_parent_ids_seen.add(parent_id)
+                    reply_jobs_scheduled += 1
             else:
                 reply_parent_missing_id.append({
                     "event_sequence": current_sequence,
@@ -388,9 +393,11 @@ def main() -> int:
         while pending_reply_futures:
             collect_completed_reply_futures(block=True)
 
+    final_reply_results = list(reply_parent_final_results.values())
     reply_matches = [
         match
-        for reply_result in reply_results
+        for reply_result in final_reply_results
+        if not reply_result.get("error")
         for match in reply_result["matches"]
     ]
     reply_errors = [
@@ -399,8 +406,8 @@ def main() -> int:
             "event_sequence": item["event_sequence"],
             "error": item["error"],
         }
-        for item in reply_results
-        if item["error"]
+        for item in final_reply_results
+        if item.get("error")
     ]
 
     for item in reply_parent_missing_id:
@@ -456,7 +463,8 @@ def main() -> int:
         "pages": page_summaries,
         "reply_collection": {
             "complete": reply_collection_complete,
-            "parents_scheduled": reply_parents_scheduled,
+            "parents_scheduled": len(reply_parent_ids_seen),
+            "jobs_scheduled": reply_jobs_scheduled,
             "duplicate_parent_jobs_suppressed": reply_parent_jobs_suppressed_duplicates,
             "parents_failed": len(reply_errors),
             "reply_pages_requested": reply_pages_requested,
@@ -490,7 +498,7 @@ def main() -> int:
         len(page_summaries),
         result.metadata.records_received,
         len(top_level_matches),
-        reply_parents_scheduled,
+        len(reply_parent_ids_seen),
         reply_pages_requested,
         reply_records_received,
         len(reply_matches),
