@@ -182,7 +182,7 @@ def collect_parent_replies(
                 else:
                     seen_reply_ids[comment_id] = reply_page_number
 
-            logger.info(
+            logging.info(
                 "REPLY_PAGE_DIAGNOSTIC %s",
                 json.dumps({
                     "parent_comment_id": parent_comment_id,
