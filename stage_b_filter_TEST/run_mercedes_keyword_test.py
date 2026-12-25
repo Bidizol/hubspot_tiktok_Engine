@@ -36,6 +36,7 @@ AUTHOR = "williamlast_krm"
 REPLY_WORKERS = 2
 MAX_PENDING_REPLY_FUTURES = REPLY_WORKERS * 2
 MAX_REPLY_PAGES_PER_PARENT = 500
+MAX_REPLY_CURSOR_VALUE = (2 ** 63) - 1
 
 OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 
@@ -117,8 +118,12 @@ def parse_next_cursor(value: object, current_cursor: int) -> int:
         raise ValueError("Reply API returned an invalid cursor")
     if isinstance(value, str) and value.strip().isdigit():
         value = int(value.strip())
-    if not isinstance(value, int) or value <= current_cursor:
-        raise ValueError("Reply API cursor did not advance")
+    if (
+        not isinstance(value, int)
+        or value <= current_cursor
+        or value > MAX_REPLY_CURSOR_VALUE
+    ):
+        raise ValueError("Reply API cursor did not advance within the supported range")
     return value
 
 
