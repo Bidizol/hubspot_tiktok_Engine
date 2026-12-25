@@ -5,7 +5,12 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from run_mercedes_keyword_test import parse_has_more, should_schedule_reply_parent
+from run_mercedes_keyword_test import (
+    MAX_REPLY_CURSOR_VALUE,
+    parse_has_more,
+    parse_next_cursor,
+    should_schedule_reply_parent,
+)
 
 
 class ReplyPaginationMetadataTests(unittest.TestCase):
@@ -26,6 +31,16 @@ class ReplyPaginationMetadataTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid has_more"):
                     parse_has_more(value)
 
+    def test_parse_next_cursor_accepts_advancing_integer_or_digit_string(self):
+        self.assertEqual(parse_next_cursor(120, 100), 120)
+        self.assertEqual(parse_next_cursor(" 120 ", 100), 120)
+
+    def test_parse_next_cursor_rejects_non_advancing_or_out_of_range_values(self):
+        invalid_values = (100, 99, -1, True, 1.5, "not-a-cursor", MAX_REPLY_CURSOR_VALUE + 1)
+        for value in invalid_values:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_next_cursor(value, 100)
     def test_reply_parent_is_scheduled_once_while_running_or_after_success(self):
         states = {}
         self.assertTrue(should_schedule_reply_parent("parent-123", states))
