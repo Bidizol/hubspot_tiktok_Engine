@@ -244,7 +244,6 @@ def collect_parent_replies(
                     "records_received": records_received,
                     "unique_reply_ids": list(seen_reply_ids),
                     "unique_reply_count": len(seen_reply_ids),
-                    "expected_reply_count": expected_reply_count,
                     "matches": matches,
                     "error": None,
                 }
@@ -268,7 +267,6 @@ def collect_parent_replies(
             "records_received": records_received,
             "unique_reply_ids": list(seen_reply_ids),
             "unique_reply_count": len(seen_reply_ids),
-            "expected_reply_count": expected_reply_count,
             "matches": matches,
             "error": f"{type(error).__name__}: {error}",
         }
@@ -281,6 +279,9 @@ class DiagnosticTikTokAdapter(TikTokAdapter):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._top_level_seen_ids: set[str] = set()
+        self.all_top_level_ids: list[str] = []
+        self.top_level_records_received = 0
+        self.top_level_records_without_ids = 0
 
     def fetch_page(self, *, cursor: int, token: str) -> dict:
         batch = super().fetch_page(cursor=cursor, token=token)
@@ -292,6 +293,9 @@ class DiagnosticTikTokAdapter(TikTokAdapter):
             for record in records
         ]
         valid_ids = [item for item in ids if item is not None]
+        self.top_level_records_received += len(records)
+        self.top_level_records_without_ids += len(records) - len(valid_ids)
+        self.all_top_level_ids.extend(valid_ids)
         repeated_ids = [item for item in valid_ids if item in self._top_level_seen_ids]
         within_page_seen = set()
         within_page_repeats = []
@@ -550,7 +554,7 @@ def main() -> int:
     )
 
     payload = {
-        "test": "standalone_williamlast_krm_keyword_filter_with_replies_TEST2",
+        "test": "standalone_williamlast_krm_comment_reply_coverage_audit",
         "video_url": VIDEO_URL,
         "video_id": VIDEO_ID,
         "author": AUTHOR,
@@ -576,10 +580,12 @@ def main() -> int:
             "total_api_pages_requested": result.metadata.batch_number + reply_pages_requested,
         },
         "top_level_coverage": {
-            "records_observed": len(top_level_comment_ids),
-            "unique_comment_ids": len(top_level_comment_ids_seen),
-            "duplicate_id_occurrences": top_level_duplicate_id_occurrences,
-            "comment_ids": list(top_level_comment_ids_seen),
+            "records_observed": adapter.top_level_records_received,
+            "records_without_ids": adapter.top_level_records_without_ids,
+            "records_with_ids": len(adapter.all_top_level_ids),
+            "unique_comment_ids": len(set(adapter.all_top_level_ids)),
+            "duplicate_id_occurrences": len(adapter.all_top_level_ids) - len(set(adapter.all_top_level_ids)),
+            "comment_ids": list(dict.fromkeys(adapter.all_top_level_ids)),
         },
         "reply_parent_coverage": [
             {
@@ -615,7 +621,7 @@ def main() -> int:
     }
 
     output_path = OUTPUT_DIR / (
-        "williamlast_krm_keyword_matches_with_replies_TEST2_"
+        "williams_krm_coverage_audit_"
         + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + ".json"
     )
@@ -641,7 +647,7 @@ def main() -> int:
         len(reply_errors),
         len(all_matches),
     )
-    logging.info("Combined matched-only JSON: %s", output_path)
+    logging.info("Coverage audit JSON: %s", output_path)
 
     return 0 if reply_collection_complete else 2
 
