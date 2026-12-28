@@ -170,7 +170,7 @@ def main() -> int:
         + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + ".json"
     )
-    report_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\\n",
+    report_path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n",
                            encoding="utf-8")
     print(json.dumps({
         "report_path": str(report_path),
