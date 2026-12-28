@@ -411,6 +411,8 @@ def main() -> int:
     timing_metrics = {
         "backpressure_wait_count": 0,
         "backpressure_wait_seconds": 0.0,
+        "final_drain_wait_count": 0,
+        "final_drain_wait_seconds": 0.0,
         "top_level_callback_seconds": 0.0,
         "final_reply_drain_seconds": 0.0,
     }
@@ -426,12 +428,15 @@ def main() -> int:
     top_level_duplicate_id_occurrences = 0
     reply_jobs_scheduled = 0
 
-    def collect_completed_reply_futures(*, block: bool = False) -> None:
+    def collect_completed_reply_futures(
+        *, block: bool = False, wait_reason: str = "backpressure"
+    ) -> None:
         if block and pending_reply_futures:
             wait_started = time.monotonic()
             wait(pending_reply_futures, return_when=FIRST_COMPLETED)
-            timing_metrics["backpressure_wait_count"] += 1
-            timing_metrics["backpressure_wait_seconds"] += time.monotonic() - wait_started
+            elapsed = time.monotonic() - wait_started
+            timing_metrics[wait_reason + "_wait_count"] += 1
+            timing_metrics[wait_reason + "_wait_seconds"] += elapsed
         completed = {future for future in pending_reply_futures if future.done()}
         for future in completed:
             pending_reply_futures.remove(future)
@@ -565,7 +570,7 @@ def main() -> int:
         timing_metrics["top_level_paginator_seconds"] = time.monotonic() - paginator_started
         drain_started = time.monotonic()
         while pending_reply_futures:
-            collect_completed_reply_futures(block=True)
+            collect_completed_reply_futures(block=True, wait_reason="final_drain")
         timing_metrics["final_reply_drain_seconds"] = time.monotonic() - drain_started
 
     final_reply_results = list(reply_parent_final_results.values())
@@ -645,7 +650,7 @@ def main() -> int:
         "timing_metrics": {
             **timing_metrics,
             **adapter.timing_snapshot(),
-            "elapsed_seconds_including_output": round(
+            "elapsed_seconds_before_json_write": round(
                 time.monotonic() - started_monotonic, 3
             ),
             "interpretation": (
