@@ -11,6 +11,7 @@ import logging
 import math
 import re
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -282,9 +283,45 @@ class DiagnosticTikTokAdapter(TikTokAdapter):
         self.all_top_level_ids: list[str] = []
         self.top_level_records_received = 0
         self.top_level_records_without_ids = 0
+        self._timing_lock = threading.Lock()
+        self._timing_metrics = {
+            "top_level_adapter_fetch_calls": 0,
+            "top_level_adapter_fetch_seconds": 0.0,
+            "reply_adapter_fetch_calls": 0,
+            "reply_adapter_fetch_seconds": 0.0,
+        }
+
+    def _record_fetch_timing(self, kind: str, elapsed: float) -> None:
+        with self._timing_lock:
+            self._timing_metrics[kind + "_calls"] += 1
+            self._timing_metrics[kind + "_seconds"] += elapsed
+
+    def timing_snapshot(self) -> dict:
+        with self._timing_lock:
+            return {
+                key: round(value, 3) if key.endswith("_seconds") else value
+                for key, value in self._timing_metrics.items()
+            }
+
+    def fetch_reply_page(self, *, parent_comment_id: str, cursor: int, token: str) -> dict:
+        started = time.monotonic()
+        try:
+            return super().fetch_reply_page(
+                parent_comment_id=parent_comment_id, cursor=cursor, token=token
+            )
+        finally:
+            self._record_fetch_timing(
+                "reply_adapter_fetch", time.monotonic() - started
+            )
 
     def fetch_page(self, *, cursor: int, token: str) -> dict:
-        batch = super().fetch_page(cursor=cursor, token=token)
+        started = time.monotonic()
+        try:
+            batch = super().fetch_page(cursor=cursor, token=token)
+        finally:
+            self._record_fetch_timing(
+                "top_level_adapter_fetch", time.monotonic() - started
+            )
         records = batch.get("comments") if isinstance(batch, dict) else None
         records = records if isinstance(records, list) else []
         ids = [
@@ -371,6 +408,12 @@ def main() -> int:
     page_match_counts: dict[int, int] = {}
     page_summaries: list[dict] = []
     pending_reply_futures = set()
+    timing_metrics = {
+        "backpressure_wait_count": 0,
+        "backpressure_wait_seconds": 0.0,
+        "top_level_callback_seconds": 0.0,
+        "final_reply_drain_seconds": 0.0,
+    }
     reply_results: list[dict] = []
     reply_parent_missing_id: list[dict] = []
     reply_parent_jobs_suppressed_duplicates = 0
@@ -385,7 +428,10 @@ def main() -> int:
 
     def collect_completed_reply_futures(*, block: bool = False) -> None:
         if block and pending_reply_futures:
+            wait_started = time.monotonic()
             wait(pending_reply_futures, return_when=FIRST_COMPLETED)
+            timing_metrics["backpressure_wait_count"] += 1
+            timing_metrics["backpressure_wait_seconds"] += time.monotonic() - wait_started
         completed = {future for future in pending_reply_futures if future.done()}
         for future in completed:
             pending_reply_futures.remove(future)
@@ -490,6 +536,15 @@ def main() -> int:
         REPLY_WORKERS,
     )
 
+    def timed_inspect_top_level_comment(source_record: dict, reply_pool) -> bool:
+        callback_started = time.monotonic()
+        try:
+            return inspect_top_level_comment(source_record, reply_pool)
+        finally:
+            timing_metrics["top_level_callback_seconds"] += (
+                time.monotonic() - callback_started
+            )
+
     # The top-level paginator remains sequential and retains its existing
     # cursor/terminal safeguards. A small reply pool overlaps independent
     # parent reply streams with top-level page fetching.
@@ -497,19 +552,32 @@ def main() -> int:
         max_workers=REPLY_WORKERS,
         thread_name_prefix="reply-worker",
     ) as reply_pool:
+        paginator_started = time.monotonic()
         result = paginator.run(
             initial_cursor=0,
             mstoken=token_manager.get_token,
-            on_comment=lambda record: inspect_top_level_comment(record, reply_pool),
+            on_comment=lambda record: timed_inspect_top_level_comment(record, reply_pool),
             on_batch=lambda batch_info: record_page(
                 batch_info, page_match_counts, page_summaries
             ),
         )
 
+        timing_metrics["top_level_paginator_seconds"] = time.monotonic() - paginator_started
+        drain_started = time.monotonic()
         while pending_reply_futures:
             collect_completed_reply_futures(block=True)
+        timing_metrics["final_reply_drain_seconds"] = time.monotonic() - drain_started
 
     final_reply_results = list(reply_parent_final_results.values())
+    timing_metrics["top_level_callback_seconds"] = round(
+        timing_metrics["top_level_callback_seconds"], 3
+    )
+    timing_metrics["backpressure_wait_seconds"] = round(
+        timing_metrics["backpressure_wait_seconds"], 3
+    )
+    timing_metrics["final_reply_drain_seconds"] = round(
+        timing_metrics["final_reply_drain_seconds"], 3
+    )
     reply_matches = [
         match
         for reply_result in final_reply_results
@@ -574,6 +642,19 @@ def main() -> int:
         "started_at_utc": started_at,
         "finished_at_utc": finished_at,
         "elapsed_seconds": round(time.monotonic() - started_monotonic, 3),
+        "timing_metrics": {
+            **timing_metrics,
+            **adapter.timing_snapshot(),
+            "elapsed_seconds_including_output": round(
+                time.monotonic() - started_monotonic, 3
+            ),
+            "interpretation": (
+                "Adapter fetch durations are accumulated across calls and may overlap "
+                "between reply workers; do not add them to wall-clock durations. "
+                "Paginator duration includes top-level fetching, callbacks, backpressure, "
+                "and terminal confirmation waits."
+            ),
+        },
         "request_metrics": {
             "top_level_pages_requested": result.metadata.batch_number,
             "reply_pages_requested": reply_pages_requested,
