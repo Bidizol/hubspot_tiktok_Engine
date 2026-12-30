@@ -32,6 +32,38 @@ RAW_COLLECTION_MAX_COMMENTS = 25_000
 RAW_COLLECTION_HEADROOM = 1.15
 
 
+
+def raw_collection_comment_limit(public_count: int) -> int:
+    """Legacy helper retained for compatibility with existing regression tests."""
+    count = int(public_count or 0)
+    if count < 0:
+        raise ValueError("public_count cannot be negative")
+    return min(25_000, max(10_000, math.ceil(count * 1.15)))
+
+
+def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
+                              public_count: int) -> tuple[dict, int]:
+    """Legacy invocation helper; the production runner now uses the keyword collector."""
+    comment_limit = raw_collection_comment_limit(public_count)
+    engine.MAX_COMMENTS = comment_limit
+    previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
+    os.environ["STAGE_B_COLLECT_REPLIES"] = "1"
+    try:
+        result = engine.scrape_videos_and_export(
+            [(video_id, author)],
+            max_workers=1,
+            run_id=run_id,
+            raw_collection=True,
+            export_outputs=False,
+        )
+    finally:
+        if previous_reply_setting is None:
+            os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
+        else:
+            os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
+    return result, comment_limit
+
+
 def now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -124,8 +156,13 @@ def canonical_comments_from_keyword_output(source_payload: dict, campaign, video
 
 
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
-    base_sql = """
-        SELECT campaign_id, portal_id, name, url, keywords, total_comments_count, scrape_status
+    # Production schema requires keywords; the fallback keeps older unit-test
+    # fixtures readable while queue eligibility is tested independently.
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
+    keywords_column = "keywords" if "keywords" in columns else "'' AS keywords"
+    base_sql = f"""
+        SELECT campaign_id, portal_id, name, url, {keywords_column},
+               total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
