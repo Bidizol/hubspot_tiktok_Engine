@@ -218,3 +218,54 @@ Run output directories are intentionally immutable and are not automatically del
 - The current command-line interface processes one configured video per invocation.
 - No automatic video discovery, multi-host coordination, cloud backup or database-backed storage is included.
 - A single persistent storage volume is the recovery boundary. Back it up before moving the scraper to another machine.
+
+## SQLite-driven TEST campaign runner
+
+The fixed-target keyword/reply collector can also be invoked with a campaign URL,
+keyword list and output directory. Its pagination and reply-collection algorithm
+is unchanged. The SQLite runner selects campaigns using the same production
+eligibility rules:
+
+- `status = 'active'`
+- `removed_at IS NULL`
+- `deleted_at IS NULL`
+- `scrape_status IN ('pending', 'failed')`
+
+The TEST runner uses a separate SQLite database copy and separate output/cache
+directory. It never writes to the production database, Content directory,
+Supabase or HubSpot. It moves eligible TEST-copy campaigns through
+`pending/failed -> processing -> completed/failed`. A paused campaign is not
+queued, regardless of its scrape status.
+
+Create a new TEST database copy once. Use a new filename; the older
+`tiktok_metrics_copy.db` is not compatible with the current queue schema and
+is deliberately not overwritten:
+
+```bash
+cd ~/hubspot_tiktok_stage_b_filter_ignorelist
+
+python3 stage_b_filter_TEST/run_stage_b_test_from_sqlite.py \\
+  --db /home/pi/sync_test/tiktok_metrics_stage_b_test.db \\
+  --initialize-from /home/pi/hubspot_tiktok/stage_a_comment_count/tiktok_metrics.db \\
+  --data-dir /home/pi/sync_test/stage_b_test_data \\
+  --dry-run
+```
+
+The initialization uses SQLite's online backup API with the source opened
+read-only. The target must not already exist. The dry run lists eligible
+campaigns without changing their scrape statuses or making TikTok requests.
+
+After checking the queue, run without `--initialize-from` and `--dry-run`:
+
+```bash
+python3 stage_b_filter_TEST/run_stage_b_test_from_sqlite.py \\
+  --db /home/pi/sync_test/tiktok_metrics_stage_b_test.db \\
+  --data-dir /home/pi/sync_test/stage_b_test_data
+```
+
+Each campaign's matched-only JSON output is written beneath
+`/home/pi/sync_test/stage_b_test_data/test_output/<campaign_id>/`.
+Subsequent invocations re-read the TEST database queue. To test a completed
+campaign again, change its TEST-copy `scrape_status` to `pending` or `failed`,
+or initialize a separate fresh TEST copy. Do not point the runner at the
+production database.
