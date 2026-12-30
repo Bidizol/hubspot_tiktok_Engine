@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import importlib.util
 import json
 import math
 import os
@@ -24,7 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
-ENGINE_FILE = STAGE_B_DIR / "tiktokscraper-1.py"
 COLLECTOR_FILE = STAGE_B_DIR / "run_mercedes_keyword_test.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 RAW_COLLECTION_MIN_COMMENTS = 10_000
@@ -459,7 +457,17 @@ def run(args) -> int:
                 if not keywords:
                     raise ValueError("Campaign has no configured keywords")
 
-                output_dir = STAGE_B_DIR / "results" / "campaign_keyword_matches" / str(campaign["campaign_id"]) / run_id
+                campaign_component = safe_path_component(
+                    campaign["campaign_id"], "campaign_id"
+                )
+                results_root = (
+                    Path(args.data_dir).expanduser().resolve()
+                    if args.data_dir else STAGE_B_DIR
+                )
+                output_dir = (
+                    results_root / "results" / "campaign_keyword_matches"
+                    / campaign_component / run_id
+                )
                 command = [
                     sys.executable,
                     str(COLLECTOR_FILE),
