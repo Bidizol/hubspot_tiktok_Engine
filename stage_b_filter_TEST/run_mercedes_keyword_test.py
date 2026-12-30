@@ -25,7 +25,7 @@ from platform_adapters import TikTokAdapter
 from token_manager import TokenManager
 
 
-# Fixed test scope: do not accept a campaign list or alternate URL.
+# Default standalone target; the SQLite runner supplies campaign values through CLI arguments.
 VIDEO_URL = "https://www.tiktok.com/@williamlast_krm/video/7721630935023635732"
 VIDEO_ID = "7721630935023635732"
 KEYWORDS = ("william", "i love", "😁")
