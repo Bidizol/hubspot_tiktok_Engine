@@ -25,45 +25,11 @@ STAGE_B_DIR = ROOT / "stage_b_scraper"
 DEFAULT_DB = ROOT / "stage_a_comment_count" / "tiktok_metrics.db"
 CONTENT_DIR = ROOT / "Content"
 ENGINE_FILE = STAGE_B_DIR / "tiktokscraper-1.py"
+COLLECTOR_FILE = STAGE_B_DIR / "run_mercedes_keyword_test.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 RAW_COLLECTION_MIN_COMMENTS = 10_000
 RAW_COLLECTION_MAX_COMMENTS = 25_000
 RAW_COLLECTION_HEADROOM = 1.15
-
-
-def raw_collection_comment_limit(public_count: int) -> int:
-    """Match the tested weekend collector's per-campaign safety limit."""
-    count = int(public_count or 0)
-    if count < 0:
-        raise ValueError("public_count cannot be negative")
-    return min(
-        RAW_COLLECTION_MAX_COMMENTS,
-        max(RAW_COLLECTION_MIN_COMMENTS, math.ceil(count * RAW_COLLECTION_HEADROOM)),
-    )
-
-
-
-def scrape_with_raw_collection(engine, video_id: str, author: str, run_id: str,
-                              public_count: int) -> tuple[dict, int]:
-    """Invoke the production scraper with the tested weekend collection settings."""
-    comment_limit = raw_collection_comment_limit(public_count)
-    engine.MAX_COMMENTS = comment_limit
-    previous_reply_setting = os.environ.get("STAGE_B_COLLECT_REPLIES")
-    os.environ["STAGE_B_COLLECT_REPLIES"] = "1"
-    try:
-        result = engine.scrape_videos_and_export(
-            [(video_id, author)],
-            max_workers=1,
-            run_id=run_id,
-            raw_collection=True,
-            export_outputs=False,
-        )
-    finally:
-        if previous_reply_setting is None:
-            os.environ.pop("STAGE_B_COLLECT_REPLIES", None)
-        else:
-            os.environ["STAGE_B_COLLECT_REPLIES"] = previous_reply_setting
-    return result, comment_limit
 
 
 def now_utc() -> str:
@@ -103,31 +69,11 @@ def parse_video_target(url: str) -> tuple[str, str]:
     return video_id, author
 
 
-def load_engine(data_dir: str | None = None):
-    os.environ["MAX_WORKERS"] = "1"
-    if data_dir:
-        data_root = Path(data_dir).expanduser().resolve()
-        os.environ["CACHE_DIR"] = str(data_root / "cache")
-        os.environ["OUTPUT_DIR"] = str(data_root / "results")
-        os.environ["ERROR_REPORT_DIR"] = str(data_root / "error_reports")
-        os.environ["DATABASE_PATH"] = str(data_root / "scraper.sqlite3")
-    if not ENGINE_FILE.is_file():
-        raise FileNotFoundError(f"Stage B scraper entry point missing: {ENGINE_FILE}")
-    sys.path.insert(0, str(STAGE_B_DIR))
-    sys.path.insert(0, str(ROOT))
-    spec = importlib.util.spec_from_file_location("stage_b_tiktok_engine", ENGINE_FILE)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Could not load the existing Stage B scraper module")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def require_schema(conn: sqlite3.Connection) -> None:
     """Validate the migrated schema without performing runtime DDL."""
     existing = {row[1] for row in conn.execute("PRAGMA table_info(campaigns_sync)")}
     required = {
-        "campaign_id", "portal_id", "name", "url", "status", "deleted_at",
+        "campaign_id", "portal_id", "name", "url", "keywords", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
         "scraped_comment_count", "scrape_output_file",
@@ -141,9 +87,45 @@ def require_schema(conn: sqlite3.Connection) -> None:
         )
 
 
+
+def canonical_comments_from_keyword_output(source_payload: dict, campaign, video_id: str) -> list[dict]:
+    """Convert matched-only collector records to the canonical production Stage C shape."""
+    if not isinstance(source_payload, dict) or not isinstance(source_payload.get("comments"), list):
+        raise ValueError("Keyword collector output must contain a comments array")
+    source_video_id = str(source_payload.get("video_id") or "").strip()
+    if source_video_id != str(video_id):
+        raise ValueError(
+            f"Collector video_id mismatch: {source_video_id!r} != {str(video_id)!r}"
+        )
+
+    canonical = []
+    for index, item in enumerate(source_payload["comments"]):
+        if not isinstance(item, dict):
+            raise ValueError(f"Collector comment at index {index} is not an object")
+        normalized = item.get("normalized")
+        if not isinstance(normalized, dict):
+            raise ValueError(f"Collector comment at index {index} has no normalized object")
+        text = normalized.get("text", item.get("text"))
+        normalized_video_id = str(normalized.get("video_id") or source_video_id)
+        if normalized_video_id != str(video_id):
+            raise ValueError(
+                f"Collector comment at index {index} has mismatched video_id {normalized_video_id!r}"
+            )
+        if not isinstance(text, str) or not text.strip():
+            continue
+        canonical.append({
+            "comment_id": normalized.get("comment_id") or item.get("comment_id"),
+            "user_id": normalized.get("user_id"),
+            "username": normalized.get("username"),
+            "text": text,
+            "video_id": normalized_video_id,
+        })
+    return canonical
+
+
 def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str | None = None):
     base_sql = """
-        SELECT campaign_id, portal_id, name, url, total_comments_count, scrape_status
+        SELECT campaign_id, portal_id, name, url, keywords, total_comments_count, scrape_status
           FROM campaigns_sync
          WHERE removed_at IS NULL
            AND deleted_at IS NULL
@@ -369,10 +351,18 @@ def run(args) -> int:
 
         queue = load_queue(conn, args.limit, args.force_campaign_id)
         print(f"Stage B queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
+        failures = 0
 
         for index, campaign in enumerate(queue, 1):
             try:
                 video_id, author = parse_video_target(campaign["url"])
+                keywords = [
+                    item.strip()
+                    for item in str(campaign["keywords"] or "").split(",")
+                    if item.strip()
+                ]
+                if not keywords:
+                    raise ValueError("Campaign has no configured keywords")
                 output_path = campaign_output_path(campaign)
                 if not args.dry_run and not output_path.exists():
                     raise FileNotFoundError(f"Stage A campaign placeholder is missing: {output_path}")
@@ -383,14 +373,17 @@ def run(args) -> int:
                 )
                 if not args.dry_run:
                     failures += 1
-                    update_campaign(conn, campaign["campaign_id"], "failed",
-                                    f"CAMPAIGN_VALIDATION_ERROR: {str(error)[:850]}")
+                    update_campaign(
+                        conn, campaign["campaign_id"], "failed",
+                        f"CAMPAIGN_VALIDATION_ERROR: {str(error)[:850]}"
+                    )
                 continue
 
             print(
                 f"[{index}/{len(queue)}] campaign={campaign['campaign_id']} "
                 f"portal={campaign['portal_id']} name={campaign['name']!r} "
-                f"video_id={video_id} public_count={campaign['total_comments_count']} "
+                f"video_id={video_id} keywords={keywords!r} "
+                f"public_count={campaign['total_comments_count']} "
                 f"status={campaign['scrape_status']} output={output_path}"
             )
 
@@ -401,8 +394,8 @@ def run(args) -> int:
             print("Stage B: no pending or failed campaigns.")
             return 0
 
-        engine = load_engine(args.data_dir)
-        failures = 0
+        if not COLLECTOR_FILE.is_file():
+            raise FileNotFoundError(f"Stage B keyword collector missing: {COLLECTOR_FILE}")
         stage_c_failures = 0
 
         for index, campaign in enumerate(queue, 1):
@@ -421,36 +414,50 @@ def run(args) -> int:
             )
 
             try:
-                # Production Stage B now uses the tested weekend raw/no-dedupe
-                # collection mode with the same limits and one-worker execution.
-                result, comment_limit = scrape_with_raw_collection(
-                    engine, video_id, author, run_id, target_count
-                )
-                video_results = result.get("results") or []
-                if len(video_results) != 1:
-                    raise RuntimeError("Scraper returned an unexpected number of video results")
-                video_result = video_results[0]
-                if video_result.get("collection_mode") != "raw_no_dedupe":
-                    raise RuntimeError("Scraper did not activate raw_no_dedupe collection mode")
-                raw_retained = int(video_result.get("raw_records_retained") or 0)
-                if raw_retained != int(video_result.get("total_comments") or 0):
-                    raise RuntimeError("Raw collection retention count does not match collected comment count")
-                reply_errors = int(video_result.get("reply_parent_errors") or 0)
-                if reply_errors:
-                    raise RuntimeError(f"Reply collection had {reply_errors} parent error(s)")
-                if video_result.get("status") != "completed" or result.get("interrupted"):
-                    detail = (
-                        video_result.get("stop_reason")
-                        or video_result.get("error_code")
-                        or video_result.get("status")
-                        or "unknown scraper outcome"
-                    )
-                    raise RuntimeError(f"Scrape did not complete: {detail}")
+                keywords = [
+                    item.strip()
+                    for item in str(campaign["keywords"] or "").split(",")
+                    if item.strip()
+                ]
+                if not keywords:
+                    raise ValueError("Campaign has no configured keywords")
 
-                outputs = result.get("outputs") or {}
-                output_file, actual_comment_count = persist_campaign_json(
-                    video_result, campaign, video_id, target_count
+                output_dir = STAGE_B_DIR / "results" / "campaign_keyword_matches" / str(campaign["campaign_id"]) / run_id
+                command = [
+                    sys.executable,
+                    str(COLLECTOR_FILE),
+                    "--video-url", str(campaign["url"]),
+                    "--keywords", ",".join(keywords),
+                    "--output-dir", str(output_dir),
+                ]
+                completed = subprocess.run(
+                    command,
+                    cwd=str(STAGE_B_DIR),
+                    env=os.environ.copy(),
+                    check=False,
                 )
+                if completed.returncode != 0:
+                    raise RuntimeError(
+                        f"Keyword/reply collector exited with status {completed.returncode}"
+                    )
+
+                output_files = [
+                    path for path in output_dir.glob("*.json")
+                    if path.is_file() and not path.is_symlink()
+                ] if output_dir.is_dir() and not output_dir.is_symlink() else []
+                if len(output_files) != 1:
+                    raise RuntimeError(
+                        f"Expected exactly one collector JSON output, found {len(output_files)}"
+                    )
+                with output_files[0].open("r", encoding="utf-8") as stream:
+                    collector_payload = json.load(stream)
+                canonical_comments = canonical_comments_from_keyword_output(
+                    collector_payload, campaign, video_id
+                )
+                output_file, actual_comment_count = persist_campaign_json(
+                    {"comments": canonical_comments}, campaign, video_id, target_count
+                )
+                outputs = collector_payload
 
                 current = conn.execute(
                     "SELECT total_comments_count FROM campaigns_sync WHERE campaign_id = ?",
@@ -473,10 +480,11 @@ def run(args) -> int:
                 )
                 print(
                     f"Stage B result: campaign={campaign['campaign_id']} "
-                    f"status={final_status} raw_records_retained={actual_comment_count} "
-                    f"public_count_at_scrape={target_count} comment_limit={comment_limit} "
-                    f"collection_mode=raw_no_dedupe output={output_file} "
-                    f"run_summary={outputs.get('summary_path')}"
+                    f"status={final_status} matching_records_retained={actual_comment_count} "
+                    f"public_count_at_scrape={target_count} "
+                    f"top_level_matches={outputs.get('top_level_matches_retained')} "
+                    f"reply_matches={outputs.get('reply_matches_retained')} "
+                    f"output={output_file} collector_json={output_files[0]}"
                 )
 
                 if args.stage_c_after_each and final_status == "completed":
