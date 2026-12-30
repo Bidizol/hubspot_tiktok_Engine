@@ -64,6 +64,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
     required = {
         "campaign_id", "portal_id", "name", "url", "keywords", "status",
         "deleted_at", "removed_at", "scrape_status", "scrape_error",
+        "stage_c_status", "stage_c_error",
     }
     missing = sorted(required - columns)
     if missing:
