@@ -106,7 +106,7 @@ def require_schema(conn: sqlite3.Connection) -> None:
         "campaign_id", "portal_id", "name", "url", "keywords", "status", "deleted_at",
         "removed_at", "total_comments_count", "scrape_status",
         "last_scraped_public_count", "scrape_error",
-        "scraped_comment_count", "scrape_output_file",
+        "scraped_comment_count", "scrape_output_file", "stage_c_status", "stage_c_error",
     }
     missing = sorted(required - existing)
     if missing:
@@ -192,7 +192,11 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
                scraped_comment_count =
                    CASE WHEN ? IS NULL THEN scraped_comment_count ELSE ? END,
                scrape_output_file =
-                   CASE WHEN ? IS NULL THEN scrape_output_file ELSE ? END
+                   CASE WHEN ? IS NULL THEN scrape_output_file ELSE ? END,
+               stage_c_status =
+                   CASE WHEN ? = 'completed' THEN 'pending' ELSE stage_c_status END,
+               stage_c_error =
+                   CASE WHEN ? = 'completed' THEN NULL ELSE stage_c_error END
          WHERE campaign_id = ?
         """,
         (
@@ -200,6 +204,7 @@ def update_campaign(conn, campaign_id, status, error=None, last_scraped_count=No
             last_scraped_count, last_scraped_count,
             scraped_comment_count, scraped_comment_count,
             output_file, output_file,
+            status, status,
             campaign_id,
         ),
     )
