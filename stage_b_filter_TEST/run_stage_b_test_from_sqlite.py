@@ -11,11 +11,9 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 import re
@@ -25,9 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 COLLECTOR = Path(__file__).resolve().parent / "run_mercedes_keyword_test.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 
-
-def now_utc() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def initialize_test_database(source_path: Path, test_path: Path) -> None:
