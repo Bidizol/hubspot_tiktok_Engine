@@ -258,6 +258,8 @@ def run(args) -> int:
                     raise RuntimeError(
                         f"production Stage C script exited with status {completed.returncode}"
                     )
+                if args.dry_run:
+                    canonical_path.unlink(missing_ok=True)
             except Exception as exc:
                 failures += 1
                 message = f"{type(exc).__name__}: {str(exc)[:800]}"
