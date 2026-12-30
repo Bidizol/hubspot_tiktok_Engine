@@ -15,6 +15,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -162,6 +163,7 @@ def run(args) -> int:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000")
     failures = 0
+    dry_run_db = None
     try:
         required = {
             row["name"] for row in conn.execute("PRAGMA table_info(campaigns_sync)")
@@ -198,6 +200,23 @@ def run(args) -> int:
         if args.campaign_id:
             queue = [row for row in queue if str(row["campaign_id"]) == args.campaign_id]
 
+        stage_c_db_path = db_path
+        if args.dry_run and queue:
+            temporary = tempfile.NamedTemporaryFile(
+                prefix="stage_c_test_dry_run_", suffix=".db",
+                dir=str(data_dir), delete=False,
+            )
+            temporary.close()
+            dry_run_db = Path(temporary.name)
+            source_conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+            target_conn = sqlite3.connect(str(dry_run_db), timeout=30)
+            try:
+                source_conn.backup(target_conn)
+            finally:
+                target_conn.close()
+                source_conn.close()
+            stage_c_db_path = dry_run_db
+
         print(f"TEST Stage C queue: {len(queue)} campaign(s); dry_run={args.dry_run}")
         for index, campaign in enumerate(queue, 1):
             campaign_id = str(campaign["campaign_id"])
@@ -206,12 +225,16 @@ def run(args) -> int:
                 payload = build_canonical_payload(source_path, campaign)
                 canonical_path = write_canonical_file(payload, campaign, content_dir)
 
-                if not args.dry_run:
-                    conn.execute(
+                target_db = stage_c_db_path if args.dry_run else db_path
+                target_conn = sqlite3.connect(str(target_db), timeout=30)
+                try:
+                    target_conn.execute(
                         "UPDATE campaigns_sync SET scrape_output_file = ? WHERE campaign_id = ?",
                         (str(canonical_path), campaign_id),
                     )
-                    conn.commit()
+                    target_conn.commit()
+                finally:
+                    target_conn.close()
 
                 print(
                     f"[{index}/{len(queue)}] campaign={campaign_id} "
@@ -221,7 +244,7 @@ def run(args) -> int:
 
                 command = [
                     sys.executable, str(STAGE_C_SCRIPT),
-                    "--db", str(db_path),
+                    "--db", str(stage_c_db_path),
                     "--content-dir", str(content_dir),
                     "--campaign-id", campaign_id,
                 ]
@@ -258,6 +281,8 @@ def run(args) -> int:
     finally:
         conn.close()
         lock.close()
+        if dry_run_db is not None:
+            dry_run_db.unlink(missing_ok=True)
 
 
 def main() -> int:
