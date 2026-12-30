@@ -269,3 +269,55 @@ Subsequent invocations re-read the TEST database queue. To test a completed
 campaign again, change its TEST-copy `scrape_status` to `pending` or `failed`,
 or initialize a separate fresh TEST copy. Do not point the runner at the
 production database.
+
+
+## SQLite-driven TEST Stage C connection
+
+The SQLite-driven TEST Stage B runner now invokes a TEST Stage C adapter after
+Stage B completes. The adapter converts the TEST collector's matched-only
+records into the canonical JSON contract expected by the existing
+`stage_cd_ingest/stage_c.py` implementation, then invokes that Stage C script
+against the isolated TEST SQLite database.
+
+The production Stage C script is reused unchanged. It applies the production
+whole-word/phrase matching rules, creates idempotent local `comment_leads`
+rows, and updates the TEST copy's `stage_c_status`,
+`matching_comments_count`, and `new_leads_count` fields.
+
+The adapter stores canonical JSON under:
+
+```text
+<TEST data-dir>/stage_c_content/<portal_id>/<campaign_name>.json
+```
+
+The TEST database's `scrape_output_file` points to this isolated canonical
+file. The original matched-only Stage B JSON remains under
+`test_output/<campaign_id>/`.
+
+Run a Stage C preview against campaigns already scraped by Stage B:
+
+```bash
+python3 stage_b_filter_TEST/run_stage_c_test_from_sqlite.py \
+  --db /home/pi/sync_test/tiktok_metrics_stage_b_test.db \
+  --data-dir /home/pi/sync_test/stage_b_test_data \
+  --dry-run
+```
+
+The preview uses a temporary SQLite copy for the Stage C invocation and does
+not change the TEST database's campaign or lead rows. It creates the canonical
+input temporarily and removes the temporary database after the preview.
+
+The Stage B runner invokes Stage C automatically after its scraping queue has
+been processed. It also invokes Stage C when there are no Stage B campaigns
+queued, allowing pending or failed Stage C campaigns to be retried without
+scraping again.
+
+Stage C only writes to the isolated TEST SQLite database. This connection does
+not invoke `sync_leads_to_supabase.py`, `hubspot_deal_worker.py`, Supabase,
+or HubSpot. Those remain separate processes and are not part of this TEST
+pipeline.
+
+Stage B's current collector retains substring matches. Production Stage C
+rechecks those candidate comments using its stricter whole-word/phrase rules.
+Therefore the Stage C matching count can be lower than the Stage B retained
+count. Stage C cannot recover comments that Stage B did not retain.
