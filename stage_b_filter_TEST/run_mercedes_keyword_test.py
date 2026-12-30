@@ -43,11 +43,11 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "test_output"
 
 def validate_fixed_target() -> None:
     parsed = urlsplit(VIDEO_URL)
-    match = re.fullmatch(r"/@williamlast_krm/video/(\d+)", parsed.path)
+    match = re.fullmatch(r"/@([^/]+)/video/(\d+)", parsed.path)
     if parsed.scheme != "https" or parsed.hostname != "www.tiktok.com":
-        raise ValueError("The fixed target must remain the configured Williamlast KRM TikTok URL.")
-    if not match or match.group(1) != VIDEO_ID:
-        raise ValueError("The fixed URL and video ID do not match.")
+        raise ValueError("Target must be an HTTPS www.tiktok.com video URL.")
+    if not match or match.group(1) != AUTHOR or match.group(2) != VIDEO_ID:
+        raise ValueError("The campaign URL, author and video ID do not match.")
 
 
 def find_keyword_matches(comment_text: str) -> list[str]:
@@ -266,6 +266,29 @@ def collect_parent_replies(
 
 
 def main() -> int:
+    global VIDEO_URL, VIDEO_ID, KEYWORDS, AUTHOR, OUTPUT_DIR
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Collect keyword-matching comments and replies for one campaign video."
+    )
+    parser.add_argument("--video-url", default=VIDEO_URL)
+    parser.add_argument("--keywords", default=",".join(KEYWORDS),
+                        help="comma-separated keyword phrases")
+    parser.add_argument("--output-dir", default=str(OUTPUT_DIR))
+    args = parser.parse_args()
+
+    VIDEO_URL = args.video_url.strip()
+    parsed = urlsplit(VIDEO_URL)
+    match = re.fullmatch(r"/@([^/]+)/video/(\d+)", parsed.path)
+    if not match:
+        raise ValueError("Campaign URL is not a supported TikTok /@author/video/ID URL")
+    AUTHOR, VIDEO_ID = match.group(1), match.group(2)
+    KEYWORDS = tuple(item.strip() for item in args.keywords.split(",") if item.strip())
+    if not KEYWORDS:
+        raise ValueError("At least one non-empty keyword is required")
+    OUTPUT_DIR = Path(args.output_dir).expanduser().resolve()
+
     validate_fixed_target()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -287,7 +310,7 @@ def main() -> int:
     adapter = TikTokAdapter(
         transport=transport,
         video_id=VIDEO_ID,
-        run_id="williamlast-krm-keyword-test-" + uuid.uuid4().hex,
+        run_id="campaign-keyword-test-" + uuid.uuid4().hex,
     )
     paginator = CommentPaginator(
         video_id=VIDEO_ID,
@@ -406,7 +429,7 @@ def main() -> int:
 
         return True
 
-    logging.info("Starting fixed target: %s", VIDEO_URL)
+    logging.info("Starting campaign target: %s", VIDEO_URL)
     logging.info("Keyword filters: %r (case-insensitive)", KEYWORDS)
     logging.info(
         "Reply collection: enabled, workers=%d, per-parent pagination sequential",
@@ -477,7 +500,7 @@ def main() -> int:
     )
 
     payload = {
-        "test": "standalone_williamlast_krm_keyword_filter_with_replies",
+        "test": "standalone_campaign_keyword_filter_with_replies",
         "video_url": VIDEO_URL,
         "video_id": VIDEO_ID,
         "author": AUTHOR,
@@ -518,7 +541,7 @@ def main() -> int:
     }
 
     output_path = OUTPUT_DIR / (
-        "williamlast_krm_keyword_matches_with_replies_"
+        re.sub(r"[^A-Za-z0-9_-]+", "_", AUTHOR) + "_keyword_matches_with_replies_"
         + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         + ".json"
     )
