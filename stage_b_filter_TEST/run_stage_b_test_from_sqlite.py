@@ -21,6 +21,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 COLLECTOR = Path(__file__).resolve().parent / "run_mercedes_keyword_test.py"
+STAGE_C_RUNNER = Path(__file__).resolve().parent / "run_stage_c_test_from_sqlite.py"
 VIDEO_PATH = re.compile(r"(?:^|/)@([^/]+)/video/([0-9]+)(?:/|$)")
 
 
@@ -110,10 +111,12 @@ def set_campaign_status(
     conn.execute(
         """
         UPDATE campaigns_sync
-           SET scrape_status = ?, scrape_error = ?
+           SET scrape_status = ?, scrape_error = ?,
+            stage_c_status = CASE WHEN ? = 'completed' THEN 'pending' ELSE stage_c_status END,
+            stage_c_error = CASE WHEN ? = 'completed' THEN NULL ELSE stage_c_error END
          WHERE campaign_id = ?
         """,
-        (status, error, campaign_id),
+        (status, error, status, status, campaign_id),
     )
     conn.commit()
 
@@ -128,6 +131,20 @@ def acquire_lock(data_dir: Path):
         handle.close()
         raise RuntimeError(f"Another TEST runner holds the lock: {lock_path}")
     return handle
+
+
+def run_stage_c(args, data_dir: Path) -> int:
+    if not STAGE_C_RUNNER.is_file():
+        print(f"ERROR: TEST Stage C runner not found: {STAGE_C_RUNNER}", file=sys.stderr)
+        return 2
+    command = [
+        sys.executable, str(STAGE_C_RUNNER),
+        "--db", str(args.db.expanduser().resolve()),
+        "--data-dir", str(data_dir),
+    ]
+    print("Starting TEST Stage C using the production SQLite-only Stage C logic.")
+    completed = subprocess.run(command, cwd=str(ROOT), env=os.environ.copy(), check=False)
+    return completed.returncode
 
 
 def run(args) -> int:
@@ -195,7 +212,8 @@ def run(args) -> int:
             return 0
         if not queue:
             print("TEST Stage B: no active pending/failed campaigns.")
-            return 0
+            stage_c_code = run_stage_c(args, data_dir)
+            return 0 if stage_c_code == 0 else 2
 
         failures = 0
         for index, campaign in enumerate(queue, 1):
@@ -245,7 +263,9 @@ def run(args) -> int:
                 print(f"TEST campaign failed: {campaign['campaign_id']} error={message}")
 
         print(f"TEST Stage B finished: campaigns={len(queue)} failures={failures}")
-        return 0 if failures == 0 else 2
+        stage_c_code = run_stage_c(args, data_dir)
+        print(f"TEST Stage C runner exit status: {stage_c_code}")
+        return 0 if failures == 0 and stage_c_code == 0 else 2
 
     finally:
         conn.close()
