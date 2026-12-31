@@ -173,9 +173,10 @@ def load_queue(conn: sqlite3.Connection, limit: int = 0, force_campaign_id: str 
             (force_campaign_id,),
         ))
     else:
+        # Active status controls scrape eligibility. scrape_status is outcome
+        # metadata only; completed campaigns must be scraped again on later runs.
         rows = list(conn.execute(
-            base_sql + " AND scrape_status IN ('pending', 'failed') "
-                       "ORDER BY portal_id, url, campaign_id"
+            base_sql + " ORDER BY portal_id, url, campaign_id"
         ))
     return rows[:limit] if limit > 0 else rows
 
@@ -431,7 +432,7 @@ def run(args) -> int:
             print("DRY RUN: no scraper calls or SQLite status changes were made.")
             return 0
         if not queue:
-            print("Stage B: no pending or failed campaigns.")
+            print("Stage B: no active campaigns eligible for scraping.")
             return 0
 
         if not COLLECTOR_FILE.is_file():
