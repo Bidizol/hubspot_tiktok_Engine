@@ -37,7 +37,7 @@ class PublisherTests(unittest.TestCase):
         rows = publisher.load_publish_rows(self.db_path)
         self.assertEqual([row["campaign_id"] for row in rows], ["active"])
 
-    def test_payload_contains_all_metrics_and_preserves_missing_values(self):
+    def test_payload_contains_complete_four_value_snapshot(self):
         rows = publisher.load_publish_rows(self.db_path)
         payload = publisher.build_payload(rows)
         self.assertEqual(payload, [{
@@ -45,9 +45,12 @@ class PublisherTests(unittest.TestCase):
             "total_likes_count": 30, "total_shared_count": 40,
             "total_saved_count": 50,
         }])
-        rows[0] = dict(rows[0])
+
+    def test_payload_rejects_snapshot_with_missing_engagement_value(self):
+        rows = [dict(row) for row in publisher.load_publish_rows(self.db_path)]
         rows[0]["total_shared_count"] = None
-        self.assertIsNone(publisher.build_payload(rows)[0]["total_shared_count"])
+        with self.assertRaisesRegex(ValueError, "Incomplete or invalid"):
+            publisher.build_payload(rows)
 
 
 if __name__ == "__main__":
