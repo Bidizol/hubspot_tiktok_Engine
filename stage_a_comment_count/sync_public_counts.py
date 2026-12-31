@@ -34,6 +34,9 @@ def load_publish_rows(db_file=DB_FILE):
                AND removed_at IS NULL
                AND deleted_at IS NULL
                AND total_comments_count IS NOT NULL
+               AND total_likes_count IS NOT NULL
+               AND total_shared_count IS NOT NULL
+               AND total_saved_count IS NOT NULL
              ORDER BY portal_id, campaign_id
         """))
     finally:
@@ -41,26 +44,29 @@ def load_publish_rows(db_file=DB_FILE):
 
 
 def build_payload(rows):
-    """Build the batch RPC payload without discarding stored optional metrics."""
-    return [
-        {
+    """Build payloads only from complete four-value public snapshots."""
+    payload = []
+    metric_columns = (
+        "total_comments_count",
+        "total_likes_count",
+        "total_shared_count",
+        "total_saved_count",
+    )
+    for row in rows:
+        values = [row[column] for column in metric_columns]
+        if any(value is None or int(value) < 0 for value in values):
+            raise ValueError(
+                f"Incomplete or invalid public-metric snapshot for campaign "
+                f"{row['campaign_id']}"
+            )
+        payload.append({
             "campaign_id": row["campaign_id"],
-            "total_comments_count": int(row["total_comments_count"]),
-            "total_likes_count": (
-                int(row["total_likes_count"])
-                if row["total_likes_count"] is not None else None
-            ),
-            "total_shared_count": (
-                int(row["total_shared_count"])
-                if row["total_shared_count"] is not None else None
-            ),
-            "total_saved_count": (
-                int(row["total_saved_count"])
-                if row["total_saved_count"] is not None else None
-            ),
-        }
-        for row in rows
-    ]
+            **{
+                column: int(value)
+                for column, value in zip(metric_columns, values)
+            },
+        })
+    return payload
 
 
 def main():
