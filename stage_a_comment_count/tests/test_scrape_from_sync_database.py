@@ -148,7 +148,7 @@ class ScraperDatabaseIntegrationTests(unittest.TestCase):
             ("ok", 101, None, 11, 22, 33)
         ])
 
-    def test_missing_optional_metrics_preserve_existing_totals_and_stage_b_state(self):
+    def test_incomplete_snapshot_changes_no_campaign_values_or_stage_b_state(self):
         conn = sqlite3.connect(self.db_path)
         conn.execute("""
             UPDATE campaigns_sync SET scrape_status='pending',
@@ -157,7 +157,7 @@ class ScraperDatabaseIntegrationTests(unittest.TestCase):
         conn.commit()
         conn.close()
 
-        self._run_scraper(self._response({"commentCount": "100"}))
+        self._run_scraper(self._response({"commentCount": "101", "diggCount": "11"}))
 
         campaign = self._campaign()
         self.assertEqual(campaign["total_comments_count"], 100)
@@ -167,7 +167,8 @@ class ScraperDatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(campaign["scrape_status"], "pending")
         self.assertEqual(campaign["comment_count_change"], 4)
         self.assertEqual(self._metric_observations(), [
-            ("ok", 100, None, None, None, None)
+            ("fail", None, "PUBLIC_METRICS_INCOMPLETE:share_count,save_count",
+             None, None, None)
         ])
 
     def test_failed_request_does_not_change_stored_counts_or_engagement(self):
