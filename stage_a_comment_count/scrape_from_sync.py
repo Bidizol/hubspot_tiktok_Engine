@@ -317,8 +317,7 @@ def main():
                 ))
 
                 if metrics:
-                    # Compare and replace the complete four-value snapshot in
-                    # one SQLite UPDATE. No individual metric can stay stale.
+                    # Read and compare one complete four-value snapshot.
                     current_snapshot = conn.execute("""
                         SELECT total_comments_count, total_likes_count,
                                total_shared_count, total_saved_count
@@ -339,59 +338,70 @@ def main():
                         current_snapshot["total_saved_count"],
                     )
 
+                    # The four public metrics are written by one UPDATE and
+                    # committed together. Comment-trigger bookkeeping is part
+                    # of that same UPDATE, never a second metric write.
                     if new_snapshot != old_snapshot:
-                        conn.execute("""
-                            UPDATE campaigns_sync
-                               SET total_comments_count = ?,
-                                   total_likes_count = ?,
-                                   total_shared_count = ?,
-                                   total_saved_count = ?
-                             WHERE campaign_id = ?
-                        """, (*new_snapshot, target["campaign_id"]))
-                        print(
-                            "    SQLITE PUBLIC SNAPSHOT REPLACED: "
-                            f"comments={new_snapshot[0]} "
-                            f"likes={new_snapshot[1]} "
-                            f"shares={new_snapshot[2]} "
-                            f"saves={new_snapshot[3]}"
+                        old_count = target["total_comments_count"]
+                        previous_count, delta, scrape_status = classify_comment_count_change(
+                            old_count, comment_count
                         )
 
-                    # Only comment-count increases create Stage B work.
-                    old_count = target["total_comments_count"]
-                    previous_count, delta, scrape_status = classify_comment_count_change(
-                        old_count, comment_count
-                    )
-                    if previous_count is None:
-                        conn.execute("""
-                            UPDATE campaigns_sync
-                               SET total_comments_count=?,
-                                   previous_total_comments_count=NULL,
-                                   comment_count_change=0,
-                                   scrape_status='idle'
-                             WHERE campaign_id=?
-                        """, (comment_count, target["campaign_id"]))
-                        print(
-                            f"    SQLITE PUBLIC COUNT INITIALIZED: "
-                            f"NULL -> {comment_count}"
-                        )
-                    elif scrape_status != "unchanged":
-                        conn.execute("""
-                            UPDATE campaigns_sync
-                               SET previous_total_comments_count=?,
-                                   total_comments_count=?,
-                                   comment_count_change=?,
-                                   scrape_status=?,
-                                   scrape_error=NULL
-                             WHERE campaign_id=?
-                        """, (
-                            int(old_count), comment_count, delta,
-                            scrape_status, target["campaign_id"],
-                        ))
-                        print(
-                            f"    SQLITE PUBLIC COUNT UPDATED: {old_count} -> "
-                            f"{comment_count} (change={delta:+d}, "
-                            f"scrape_status={scrape_status})"
-                        )
+                        if previous_count is None:
+                            conn.execute("""
+                                UPDATE campaigns_sync
+                                   SET total_comments_count = ?,
+                                       total_likes_count = ?,
+                                       total_shared_count = ?,
+                                       total_saved_count = ?,
+                                       previous_total_comments_count = NULL,
+                                       comment_count_change = 0,
+                                       scrape_status = 'idle',
+                                       scrape_error = NULL
+                                 WHERE campaign_id = ?
+                            """, (*new_snapshot, target["campaign_id"]))
+                            print(
+                                f"    SQLITE PUBLIC SNAPSHOT INITIALIZED: "
+                                f"comments={new_snapshot[0]} likes={new_snapshot[1]} "
+                                f"shares={new_snapshot[2]} saves={new_snapshot[3]}"
+                            )
+                        elif scrape_status == "unchanged":
+                            conn.execute("""
+                                UPDATE campaigns_sync
+                                   SET total_comments_count = ?,
+                                       total_likes_count = ?,
+                                       total_shared_count = ?,
+                                       total_saved_count = ?
+                                 WHERE campaign_id = ?
+                            """, (*new_snapshot, target["campaign_id"]))
+                            print(
+                                "    SQLITE PUBLIC SNAPSHOT REPLACED: "
+                                f"comments={new_snapshot[0]} likes={new_snapshot[1]} "
+                                f"shares={new_snapshot[2]} saves={new_snapshot[3]}"
+                            )
+                        else:
+                            conn.execute("""
+                                UPDATE campaigns_sync
+                                   SET total_comments_count = ?,
+                                       total_likes_count = ?,
+                                       total_shared_count = ?,
+                                       total_saved_count = ?,
+                                       previous_total_comments_count = ?,
+                                       comment_count_change = ?,
+                                       scrape_status = ?,
+                                       scrape_error = NULL
+                                 WHERE campaign_id = ?
+                            """, (
+                                *new_snapshot, int(old_count), delta,
+                                scrape_status, target["campaign_id"],
+                            ))
+                            print(
+                                f"    SQLITE PUBLIC SNAPSHOT REPLACED: "
+                                f"comments={new_snapshot[0]} likes={new_snapshot[1]} "
+                                f"shares={new_snapshot[2]} saves={new_snapshot[3]} "
+                                f"(comment_change={delta:+d}, "
+                                f"scrape_status={scrape_status})"
+                            )
 
                 conn.commit()
 
