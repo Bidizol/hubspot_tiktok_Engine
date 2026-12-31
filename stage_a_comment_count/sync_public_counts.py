@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Publish all current Stage A public counts to Supabase in one batch RPC.
 
-SQLite remains the local source of truth for counts after a campaign is first
-imported. Sending all active counts each run makes failed syncs retry naturally;
-the database function writes only rows whose total_comments_count changed.
+SQLite remains the local source of truth for the complete four-value snapshot.
+Sending complete active snapshots each run makes failed syncs retry naturally;
+the database function writes a row when any one of the four values changed.
 """
 import os
 import sqlite3
