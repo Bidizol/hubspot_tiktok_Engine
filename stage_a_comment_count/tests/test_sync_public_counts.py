@@ -26,6 +26,7 @@ class PublisherTests(unittest.TestCase):
             ("removed", "p1", 22, 32, 42, 52, "active", "x", None),
             ("deleted", "p1", 23, 33, 43, 53, "active", None, "x"),
             ("missing-count", "p1", None, 34, 44, 54, "active", None, None),
+            ("partial-snapshot", "p1", 24, 34, None, 54, "active", None, None),
         ])
         conn.commit()
         conn.close()
