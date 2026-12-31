@@ -35,24 +35,34 @@ class PublicMetricParsingTests(unittest.TestCase):
             "share_count": 7, "save_count": 3,
         })
 
-    def test_missing_optional_engagement_values_remain_none(self):
-        session = Mock()
-        session.get.return_value = self._response({
-            "statsV2": {"commentCount": "5"}, "stats": {}
-        })
-        metrics, error = scraper.fetch_public_metrics(session, "https://tiktok.test/video")
-        self.assertIsNone(error)
-        self.assertEqual(metrics["comment_count"], 5)
-        self.assertIsNone(metrics["like_count"])
-        self.assertIsNone(metrics["share_count"])
-        self.assertIsNone(metrics["save_count"])
+    def test_any_missing_metric_rejects_the_complete_snapshot(self):
+        complete = {
+            "commentCount": "5", "diggCount": "6",
+            "shareCount": "7", "collectCount": "8",
+        }
+        for missing_key in complete:
+            with self.subTest(missing_key=missing_key):
+                stats = dict(complete)
+                del stats[missing_key]
+                session = Mock()
+                session.get.return_value = self._response({"statsV2": stats, "stats": {}})
+                metrics, error = scraper.fetch_public_metrics(
+                    session, "https://tiktok.test/video"
+                )
+                self.assertIsNone(metrics)
+                self.assertTrue(error.startswith("PUBLIC_METRICS_INCOMPLETE:"))
+                self.assertIn(missing_key, error)
 
-    def test_comment_count_is_required(self):
+    def test_any_invalid_metric_rejects_the_complete_snapshot(self):
+        stats = {
+            "commentCount": "5", "diggCount": "invalid",
+            "shareCount": "7", "collectCount": "8",
+        }
         session = Mock()
-        session.get.return_value = self._response({"statsV2": {}, "stats": {}})
+        session.get.return_value = self._response({"statsV2": stats, "stats": {}})
         metrics, error = scraper.fetch_public_metrics(session, "https://tiktok.test/video")
         self.assertIsNone(metrics)
-        self.assertEqual(error, "COMMENT_COUNT_MISSING_OR_INVALID")
+        self.assertEqual(error, "PUBLIC_METRICS_INCOMPLETE:like_count")
 
     def test_negative_or_invalid_counts_are_rejected(self):
         self.assertIsNone(scraper._parse_nonnegative_count(-1))
