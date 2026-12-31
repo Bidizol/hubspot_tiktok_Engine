@@ -34,6 +34,9 @@ def load_publish_rows(db_file=DB_FILE):
                AND removed_at IS NULL
                AND deleted_at IS NULL
                AND total_comments_count IS NOT NULL
+               AND total_likes_count IS NOT NULL
+               AND total_shared_count IS NOT NULL
+               AND total_saved_count IS NOT NULL
              ORDER BY portal_id, campaign_id
         """))
     finally:
