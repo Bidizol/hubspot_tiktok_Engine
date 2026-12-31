@@ -357,12 +357,11 @@ def main():
                     if previous_count is None:
                         conn.execute("""
                             UPDATE campaigns_sync
-                               SET total_comments_count=?,
-                                   previous_total_comments_count=NULL,
+                               SET previous_total_comments_count=NULL,
                                    comment_count_change=0,
                                    scrape_status='idle'
                              WHERE campaign_id=?
-                        """, (comment_count, target["campaign_id"]))
+                        """, (target["campaign_id"],))
                         print(
                             f"    SQLITE PUBLIC COUNT INITIALIZED: "
                             f"NULL -> {comment_count}"
@@ -371,14 +370,13 @@ def main():
                         conn.execute("""
                             UPDATE campaigns_sync
                                SET previous_total_comments_count=?,
-                                   total_comments_count=?,
                                    comment_count_change=?,
                                    scrape_status=?,
                                    scrape_error=NULL
                              WHERE campaign_id=?
                         """, (
-                            int(old_count), comment_count, delta,
-                            scrape_status, target["campaign_id"],
+                            int(old_count), delta, scrape_status,
+                            target["campaign_id"],
                         ))
                         print(
                             f"    SQLITE PUBLIC COUNT UPDATED: {old_count} -> "
