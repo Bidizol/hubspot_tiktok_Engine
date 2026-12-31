@@ -107,11 +107,10 @@ def classify_comment_count_change(previous_count, current_count):
 
 
 def fetch_public_metrics(session, url):
-    """Return (metrics, error_code); comments are required for a successful scrape.
+    """Return a complete four-value public-metrics snapshot or an error.
 
-    Likes, shares and saves are optional because TikTok may omit individual
-    engagement fields. Missing optional values remain None and do not erase
-    previously stored campaign totals.
+    Comments, likes, shares and saves are one atomic observation. If any
+    value is missing or invalid, reject the entire snapshot.
     """
     try:
         resp = session.get(url, headers=HEADERS, timeout=TIMEOUT)
@@ -151,8 +150,12 @@ def fetch_public_metrics(session, url):
             "save_count": _read_stat(stats_v2, stats, "collectCount"),
         }
 
-        if metrics["comment_count"] is None:
-            return None, "COMMENT_COUNT_MISSING_OR_INVALID"
+        metric_names = (
+            "comment_count", "like_count", "share_count", "save_count"
+        )
+        missing = [name for name in metric_names if metrics[name] is None]
+        if missing:
+            return None, "PUBLIC_METRICS_INCOMPLETE:" + ",".join(missing)
 
         return metrics, None
 
@@ -314,44 +317,43 @@ def main():
                 ))
 
                 if metrics:
-                    # Update each optional metric only when its supplied value
-                    # differs from the stored value. Missing values are ignored.
-                    current_engagement = conn.execute("""
-                        SELECT total_likes_count, total_shared_count,
-                               total_saved_count
+                    # Compare and replace the complete four-value snapshot in
+                    # one SQLite UPDATE. No individual metric can stay stale.
+                    current_snapshot = conn.execute("""
+                        SELECT total_comments_count, total_likes_count,
+                               total_shared_count, total_saved_count
                           FROM campaigns_sync
                          WHERE campaign_id = ?
                     """, (target["campaign_id"],)).fetchone()
 
-                    changed_fields = []
-                    changed_values = []
-                    metric_columns = (
-                        ("like_count", "total_likes_count"),
-                        ("share_count", "total_shared_count"),
-                        ("save_count", "total_saved_count"),
+                    new_snapshot = (
+                        metrics["comment_count"],
+                        metrics["like_count"],
+                        metrics["share_count"],
+                        metrics["save_count"],
                     )
-                    for metric_key, column_name in metric_columns:
-                        new_value = metrics[metric_key]
-                        old_value = current_engagement[column_name]
-                        if new_value is not None and new_value != old_value:
-                            changed_fields.append(f"{column_name} = ?")
-                            changed_values.append(new_value)
+                    old_snapshot = (
+                        current_snapshot["total_comments_count"],
+                        current_snapshot["total_likes_count"],
+                        current_snapshot["total_shared_count"],
+                        current_snapshot["total_saved_count"],
+                    )
 
-                    if changed_fields:
-                        conn.execute(
-                            "UPDATE campaigns_sync SET "
-                            + ", ".join(changed_fields)
-                            + " WHERE campaign_id = ?",
-                            (*changed_values, target["campaign_id"]),
-                        )
+                    if new_snapshot != old_snapshot:
+                        conn.execute("""
+                            UPDATE campaigns_sync
+                               SET total_comments_count = ?,
+                                   total_likes_count = ?,
+                                   total_shared_count = ?,
+                                   total_saved_count = ?
+                             WHERE campaign_id = ?
+                        """, (*new_snapshot, target["campaign_id"]))
                         print(
-                            "    SQLITE ENGAGEMENT UPDATED: "
-                            + ", ".join(
-                                f"{column_name}={metrics[metric_key]}"
-                                for metric_key, column_name in metric_columns
-                                if metrics[metric_key] is not None
-                                and metrics[metric_key] != current_engagement[column_name]
-                            )
+                            "    SQLITE PUBLIC SNAPSHOT REPLACED: "
+                            f"comments={new_snapshot[0]} "
+                            f"likes={new_snapshot[1]} "
+                            f"shares={new_snapshot[2]} "
+                            f"saves={new_snapshot[3]}"
                         )
 
                     # Only comment-count increases create Stage B work.
