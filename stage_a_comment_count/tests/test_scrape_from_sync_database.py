@@ -178,6 +178,72 @@ class ScraperDatabaseIntegrationTests(unittest.TestCase):
         self.assertEqual(observations[0][1], None)
         self.assertEqual(observations[0][3:], (None, None, None))
 
+    def test_engagement_only_change_replaces_all_four_without_changing_stage_b_state(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("""
+            UPDATE campaigns_sync
+               SET previous_total_comments_count=99,
+                   comment_count_change=7,
+                   scrape_status='pending'
+             WHERE campaign_id='campaign-1'
+        """)
+        conn.commit()
+        conn.close()
+
+        # Comments are unchanged; only likes change. The four-value snapshot
+        # must still be replaced as a single group, without re-queuing Stage B.
+        self._run_scraper(self._response({
+            "commentCount": "100",
+            "diggCount": "11",
+            "shareCount": "20",
+            "collectCount": "30",
+        }))
+
+        campaign = self._campaign()
+        self.assertEqual((
+            campaign["total_comments_count"],
+            campaign["total_likes_count"],
+            campaign["total_shared_count"],
+            campaign["total_saved_count"],
+        ), (100, 11, 20, 30))
+        self.assertEqual(campaign["previous_total_comments_count"], 99)
+        self.assertEqual(campaign["comment_count_change"], 7)
+        self.assertEqual(campaign["scrape_status"], "pending")
+        self.assertEqual(self._metric_observations(), [
+            ("ok", 100, None, 11, 20, 30)
+        ])
+
+    def test_unchanged_four_value_snapshot_does_not_update_campaign_row(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("""
+            CREATE TABLE campaign_update_audit (updates INTEGER NOT NULL)
+        """)
+        conn.execute("INSERT INTO campaign_update_audit VALUES (0)")
+        conn.execute("""
+            CREATE TRIGGER count_campaign_updates
+            AFTER UPDATE ON campaigns_sync
+            BEGIN
+                UPDATE campaign_update_audit
+                   SET updates = updates + 1;
+            END;
+        """)
+        conn.commit()
+        conn.close()
+
+        self._run_scraper(self._response({
+            "commentCount": "100",
+            "diggCount": "10",
+            "shareCount": "20",
+            "collectCount": "30",
+        }))
+
+        conn = sqlite3.connect(self.db_path)
+        update_count = conn.execute(
+            "SELECT updates FROM campaign_update_audit"
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(update_count, 0)
+
     def test_failed_request_does_not_change_stored_counts_or_engagement(self):
         self._run_scraper(self._response({}, status_code=500))
 
