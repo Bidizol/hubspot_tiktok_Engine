@@ -85,7 +85,18 @@ def reconcile(conn: sqlite3.Connection, sb: Any) -> dict[str, int]:
                 and bool(remote_processed)
                 and bool(remote_id)
             )
-            local_status = "created" if verified_created else remote_status
+            # Supabase uses "created" for a verified HubSpot deal; SQLite
+            # deliberately uses "completed" for that terminal success state.
+            # A remote "created" row without all verification fields must not
+            # promote a HubSpot ID or write a status rejected by SQLite.
+            local_status = "completed" if verified_created else (
+                "pending" if remote_status == "created" else remote_status
+            )
+            allowed_local_statuses = {"pending", "processing", "completed", "retry", "failed"}
+            if local_status not in allowed_local_statuses:
+                raise ValueError(
+                    f"Unsupported Supabase deal_status for SQLite: {remote_status!r}"
+                )
             local_deal_id = str(remote_id) if verified_created else None
             error = remote.get("last_error") or remote.get("error_message")
             conn.execute(
