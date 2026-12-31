@@ -33,6 +33,8 @@ class StageBActiveCampaignQueueTests(unittest.TestCase):
             ("deleted", "p1", "Deleted", "https://www.tiktok.com/@e/video/5", 50, "pending", "active", "2026-01-01", None),
             ("removed", "p1", "Removed", "https://www.tiktok.com/@f/video/6", 60, "pending", "active", None, "2026-01-01"),
             ("completed", "p1", "Completed", "https://www.tiktok.com/@g/video/7", 70, "completed", "active", None, None),
+            ("processing", "p1", "Processing", "https://www.tiktok.com/@h/video/8", 80, "processing", "active", None, None),
+            ("unknown", "p1", "Unknown scrape state", "https://www.tiktok.com/@i/video/9", 90, "unexpected", "active", None, None),
         ]
         self.conn.executemany(
             """
@@ -47,9 +49,12 @@ class StageBActiveCampaignQueueTests(unittest.TestCase):
     def tearDown(self):
         self.conn.close()
 
-    def test_queue_contains_only_active_non_deleted_non_removed_pending_campaigns(self):
+    def test_queue_contains_all_active_non_deleted_non_removed_campaigns_regardless_of_scrape_status(self):
         rows = load_queue(self.conn)
-        self.assertEqual([row["campaign_id"] for row in rows], ["active", "uppercase"])
+        self.assertEqual(
+            [row["campaign_id"] for row in rows],
+            ["active", "uppercase", "completed", "processing", "unknown"],
+        )
 
     def test_forced_campaign_does_not_bypass_active_status_filter(self):
         self.assertEqual(load_queue(self.conn, force_campaign_id="expired"), [])
