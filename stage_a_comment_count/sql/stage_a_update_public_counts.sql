@@ -28,20 +28,23 @@ BEGIN
              )
         WHERE campaign_id IS NULL
            OR total_comments_count IS NULL
+           OR total_likes_count IS NULL
+           OR total_shared_count IS NULL
+           OR total_saved_count IS NULL
            OR total_comments_count < 0
            OR total_likes_count < 0
            OR total_shared_count < 0
            OR total_saved_count < 0
     ) THEN
-        RAISE EXCEPTION 'Each update requires campaign_id and a non-negative comments count; engagement counts, when supplied, must be non-negative';
+        RAISE EXCEPTION 'Each update requires campaign_id and all four non-negative public metric values';
     END IF;
 
     WITH updated AS (
         UPDATE public.campaigns AS c
            SET total_comments_count = item.total_comments_count,
-               total_likes_count = COALESCE(item.total_likes_count, c.total_likes_count),
-               total_shared_count = COALESCE(item.total_shared_count, c.total_shared_count),
-               total_saved_count = COALESCE(item.total_saved_count, c.total_saved_count)
+               total_likes_count = item.total_likes_count,
+               total_shared_count = item.total_shared_count,
+               total_saved_count = item.total_saved_count
           FROM jsonb_to_recordset(p_updates)
                AS item(
                    campaign_id uuid,
@@ -54,9 +57,9 @@ BEGIN
            AND c.deleted_at IS NULL
            AND (
                c.total_comments_count IS DISTINCT FROM item.total_comments_count
-               OR (item.total_likes_count IS NOT NULL AND c.total_likes_count IS DISTINCT FROM item.total_likes_count)
-               OR (item.total_shared_count IS NOT NULL AND c.total_shared_count IS DISTINCT FROM item.total_shared_count)
-               OR (item.total_saved_count IS NOT NULL AND c.total_saved_count IS DISTINCT FROM item.total_saved_count)
+               OR c.total_likes_count IS DISTINCT FROM item.total_likes_count
+               OR c.total_shared_count IS DISTINCT FROM item.total_shared_count
+               OR c.total_saved_count IS DISTINCT FROM item.total_saved_count
            )
         RETURNING c.id
     )
