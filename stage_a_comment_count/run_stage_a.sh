@@ -44,7 +44,7 @@ fi
     echo "=== STAGE A START: $(date -Iseconds) ==="
 
     echo "[1/6] Synchronizing campaigns from Supabase to SQLite"
-    "$PYTHON" sync_campaigns.py
+    "$PYTHON" sync_campaigns_active_only_v2.py
 
     echo "[2/6] Synchronizing campaign content files"
     "$PYTHON" sync_campaign_content_files.py --apply
