@@ -35,24 +35,28 @@ class PublicMetricParsingTests(unittest.TestCase):
             "share_count": 7, "save_count": 3,
         })
 
-    def test_missing_optional_engagement_values_remain_none(self):
+    def test_any_missing_snapshot_value_rejects_all_four_values(self):
         session = Mock()
         session.get.return_value = self._response({
-            "statsV2": {"commentCount": "5"}, "stats": {}
+            "statsV2": {
+                "commentCount": "5", "diggCount": "10",
+                "shareCount": "2"
+            },
+            "stats": {}
         })
         metrics, error = scraper.fetch_public_metrics(session, "https://tiktok.test/video")
-        self.assertIsNone(error)
-        self.assertEqual(metrics["comment_count"], 5)
-        self.assertIsNone(metrics["like_count"])
-        self.assertIsNone(metrics["share_count"])
-        self.assertIsNone(metrics["save_count"])
+        self.assertIsNone(metrics)
+        self.assertEqual(error, "PUBLIC_METRICS_INCOMPLETE:save_count")
 
-    def test_comment_count_is_required(self):
+    def test_all_four_snapshot_values_are_required(self):
         session = Mock()
         session.get.return_value = self._response({"statsV2": {}, "stats": {}})
         metrics, error = scraper.fetch_public_metrics(session, "https://tiktok.test/video")
         self.assertIsNone(metrics)
-        self.assertEqual(error, "COMMENT_COUNT_MISSING_OR_INVALID")
+        self.assertEqual(
+            error,
+            "PUBLIC_METRICS_INCOMPLETE:comment_count,like_count,share_count,save_count"
+        )
 
     def test_negative_or_invalid_counts_are_rejected(self):
         self.assertIsNone(scraper._parse_nonnegative_count(-1))
