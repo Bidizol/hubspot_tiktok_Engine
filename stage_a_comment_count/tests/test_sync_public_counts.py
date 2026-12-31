@@ -37,7 +37,7 @@ class PublisherTests(unittest.TestCase):
         rows = publisher.load_publish_rows(self.db_path)
         self.assertEqual([row["campaign_id"] for row in rows], ["active"])
 
-    def test_payload_contains_all_metrics_and_preserves_missing_values(self):
+    def test_payload_contains_one_complete_four_metric_snapshot(self):
         rows = publisher.load_publish_rows(self.db_path)
         payload = publisher.build_payload(rows)
         self.assertEqual(payload, [{
@@ -45,9 +45,20 @@ class PublisherTests(unittest.TestCase):
             "total_likes_count": 30, "total_shared_count": 40,
             "total_saved_count": 50,
         }])
+
+    def test_payload_rejects_snapshot_when_any_metric_is_missing(self):
+        rows = publisher.load_publish_rows(self.db_path)
         rows[0] = dict(rows[0])
         rows[0]["total_shared_count"] = None
-        self.assertIsNone(publisher.build_payload(rows)[0]["total_shared_count"])
+        with self.assertRaisesRegex(ValueError, "incomplete public-metrics snapshot"):
+            publisher.build_payload(rows)
+
+    def test_payload_rejects_negative_metric(self):
+        rows = publisher.load_publish_rows(self.db_path)
+        rows[0] = dict(rows[0])
+        rows[0]["total_saved_count"] = -1
+        with self.assertRaisesRegex(ValueError, "invalid negative"):
+            publisher.build_payload(rows)
 
 
 if __name__ == "__main__":
